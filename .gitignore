@@ -1,0 +1,30 @@
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local data, models, caches and generated outputs
+data/raw/*
+data/pose_cache/*
+data/features/*
+models/pose/*
+models/temporal/*
+outputs/*
+deploy/rknn/*
+
+# Keep directory placeholders
+!data/raw/.gitkeep
+!data/pose_cache/.gitkeep
+!data/features/.gitkeep
+!models/pose/.gitkeep
+!models/temporal/.gitkeep
+!outputs/.gitkeep
+!deploy/rknn/.gitkeep
+
