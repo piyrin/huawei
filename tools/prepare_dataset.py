@@ -1,22 +1,19 @@
 from __future__ import annotations
 
 import argparse
-import csv
+import sys
 from pathlib import Path
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from fall_detector.dataset import ManifestRecord, write_manifest
+
+
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".mpeg", ".mpg"}
-FIELDS = (
-    "video_path",
-    "subject_id",
-    "scene_id",
-    "camera_id",
-    "modality",
-    "action",
-    "start_time",
-    "end_time",
-    "split",
-)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +24,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default="data/manifests/all.csv")
     parser.add_argument("--split", default="train")
     parser.add_argument("--modality", default="rgb")
+    parser.add_argument("--dataset", default="local")
+    parser.add_argument(
+        "--default-label",
+        help="Canonical label when parent folder is not one of the six classes",
+    )
     return parser
 
 
@@ -41,30 +43,30 @@ def main() -> int:
         for path in input_dir.rglob("*")
         if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
     )
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-
-    with output.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for video in videos:
-            relative = video.relative_to(input_dir)
-            writer.writerow(
+    records: list[ManifestRecord] = []
+    for video in videos:
+        relative = video.relative_to(input_dir)
+        raw_label = video.parent.name
+        label = args.default_label or raw_label.lower()
+        records.append(
+            ManifestRecord.from_row(
                 {
+                    "dataset": args.dataset,
                     "video_path": relative.as_posix(),
                     "subject_id": "",
-                    "scene_id": "",
                     "camera_id": "",
                     "modality": args.modality,
-                    "action": video.parent.name,
-                    "start_time": "",
-                    "end_time": "",
+                    "raw_label": raw_label,
+                    "label": label,
                     "split": args.split,
                 }
             )
+        )
+    output = Path(args.output)
+    write_manifest(output, records)
 
     print(f"Wrote {len(videos)} records to {output.resolve()}")
-    print("Review subject_id, scene_id and split before training.")
+    print("Review subject_id, camera_id and split before training.")
     return 0
 
 

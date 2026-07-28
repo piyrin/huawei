@@ -62,14 +62,25 @@ class FallStateMachine:
                     probability >= self.confirm_threshold
                 )
                 memory.reset_count = 0
+                if memory.confirm_count >= self.confirm_frames:
+                    memory.falling_started_at = timestamp
+                    memory.state = (
+                        AlarmState.CONFIRMED
+                        if is_lying and self.lying_seconds <= 0.0
+                        else AlarmState.FALLING
+                    )
 
         elif memory.state is AlarmState.SUSPECT:
             if probability >= self.confirm_threshold:
                 memory.confirm_count += 1
                 memory.reset_count = 0
                 if memory.confirm_count >= self.confirm_frames:
-                    memory.state = AlarmState.FALLING
                     memory.falling_started_at = timestamp
+                    memory.state = (
+                        AlarmState.CONFIRMED
+                        if is_lying and self.lying_seconds <= 0.0
+                        else AlarmState.FALLING
+                    )
             elif probability < self.reset_threshold:
                 memory.reset_count += 1
                 if memory.reset_count >= self.reset_frames:

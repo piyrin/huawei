@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ class UltralyticsPoseBackend(PoseBackend):
         confidence: float = 0.35,
         device: str = "cpu",
     ) -> None:
+        project_root = Path(__file__).resolve().parents[3]
+        config_root = project_root / "outputs" / ".ultralytics"
+        config_root.mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("YOLO_CONFIG_DIR", str(config_root))
+        os.environ.setdefault(
+            "MPLCONFIGDIR",
+            str(project_root / "outputs" / ".matplotlib"),
+        )
         try:
             from ultralytics import YOLO
         except ImportError as exc:
@@ -43,18 +52,16 @@ class UltralyticsPoseBackend(PoseBackend):
             value = value.numpy()
         return np.asarray(value, dtype=np.float32)
 
-    def infer(self, frame: np.ndarray) -> list[PoseDetection]:
-        results = self._model.predict(
-            source=frame,
+    def _predict(self, source: Any) -> list[Any]:
+        return self._model.predict(
+            source=source,
             imgsz=self.image_size,
             conf=self.confidence,
             device=self.device,
             verbose=False,
         )
-        if not results:
-            return []
 
-        result = results[0]
+    def _decode_result(self, result: Any) -> list[PoseDetection]:
         if result.boxes is None or result.keypoints is None:
             return []
 
@@ -80,3 +87,22 @@ class UltralyticsPoseBackend(PoseBackend):
                 )
             )
         return detections
+
+    def infer(self, frame: np.ndarray) -> list[PoseDetection]:
+        results = self._predict(frame)
+        if not results:
+            return []
+        return self._decode_result(results[0])
+
+    def infer_batch(
+        self,
+        frames: list[np.ndarray],
+    ) -> list[list[PoseDetection]]:
+        if not frames:
+            return []
+        results = self._predict(frames)
+        if len(results) != len(frames):
+            raise RuntimeError(
+                f"Pose batch returned {len(results)} results for {len(frames)} frames"
+            )
+        return [self._decode_result(result) for result in results]

@@ -65,6 +65,20 @@ class FallStateMachineTests(unittest.TestCase):
             )
         self.assertEqual(decision.state, AlarmState.NORMAL)
 
+    def test_one_temporal_window_can_confirm_when_calibrated(self) -> None:
+        machine = FallStateMachine(
+            suspect_threshold=0.10,
+            confirm_threshold=0.15,
+            reset_threshold=0.05,
+            confirm_frames=1,
+            lying_seconds=0.0,
+        )
+        decision = machine.update(
+            3, self.prediction(0.8), True, timestamp=2.67
+        )
+        self.assertEqual(decision.state, AlarmState.CONFIRMED)
+        self.assertTrue(decision.alarm_triggered)
+
 
 if __name__ == "__main__":
     unittest.main()

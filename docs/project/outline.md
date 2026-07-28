@@ -6,7 +6,7 @@
 
 选择 YOLOv8n-pose 是因为 Rockchip 官方 Model Zoo 已提供人体关键点 INT8 和 RK3588 示例，比追最新模型更稳。[RKNN Model Zoo 中文说明](https://github.com/airockchip/rknn_model_zoo/blob/main/README_CN.md)
 
-以下按 2～4 人团队、有一台 NVIDIA GPU、最好有 RK3588 开发板规划。硬指标以赛题文档为准。:codex-file-citation{path="D:\code\huawei\校企协同数字技术大赛方案--华为专项赛道.docx" purpose="source"}
+以下按 2～4 人团队、有一台 NVIDIA GPU、最好有 RK3588 开发板规划。硬指标以 `docs/references/校企协同数字技术大赛方案--华为专项赛道.docx` 为准。
 
 ## 7天倒排计划
 

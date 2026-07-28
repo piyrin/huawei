@@ -1,0 +1,5 @@
+# Share only the final runtime models through Git LFS.
+models/pose/yolov8n-pose.pt filter=lfs diff=lfs merge=lfs -text
+models/pose/yolov8n-pose.onnx filter=lfs diff=lfs merge=lfs -text
+models/temporal/tcn.pt filter=lfs diff=lfs merge=lfs -text
+models/temporal/tcn.onnx filter=lfs diff=lfs merge=lfs -text
