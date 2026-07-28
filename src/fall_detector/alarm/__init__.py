@@ -1,2 +1,3 @@
-# 报警管理子包占位文件。
+from fall_detector.alarm.state_machine import FallStateMachine
 
+__all__ = ["FallStateMachine"]

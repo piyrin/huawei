@@ -1,2 +1,9 @@
-# 依赖将在具体实现阶段确定。
+numpy>=1.26,<3
+opencv-python>=4.8
+PyYAML>=6.0
+torch>=2.2
+ultralytics>=8.3
 
+# Optional deployment dependencies:
+# onnxruntime>=1.17
+# rknn-toolkit-lite2 must match the target Rockchip SDK.
