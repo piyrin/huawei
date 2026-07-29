@@ -12,6 +12,7 @@
 - IoU 人体跟踪与 60 维姿态/运动特征
 - 规则基线和轻量 TCN 时序分类
 - 多阶段报警状态机
+- RGB/红外双模态评测管线
 - 数据准备、训练、评测、模型导出和报告生成工具
 - 26 项不依赖外部数据的自动化测试
 
@@ -56,6 +57,14 @@ python tools/prepare_omnifall.py `
 python tools/prepare_kaggle.py `
   --input-dir data/raw/kaggle_fall_video `
   --output data/manifests/kaggle_fall_video.csv
+
+# 可选：真实热成像外部测试集
+python tools/download_datasets.py thermal-mannequin `
+  --root data/raw/thermal_mannequin
+
+python tools/prepare_thermal.py `
+  --input-dir data/raw/thermal_mannequin `
+  --output data/manifests/thermal_mannequin.csv
 ```
 
 数据清单必须在各自电脑上生成，因为其中包含本机绝对路径。若不想让每位成员重复进行耗时的姿态提取，可将 `data/pose_cache/` 和 `data/features/` 压缩后放到团队网盘或对象存储，再解压到相同目录；不要把这些缓存提交到 Git。

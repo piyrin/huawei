@@ -10,6 +10,7 @@ OMNIFALL_REPO = "simplexsigil2/omnifall"
 OMNIFALL_ARCHIVE = "data_files/omnifall-synthetic_av1.tar"
 OMNIFALL_ARCHIVE_BYTES = 9_716_480_000
 KAGGLE_REPO = "payutch/fall-video-dataset"
+THERMAL_MANNEQUIN_REPO = "ivannikolov/thermal-mannequin-fall-image-dataset"
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".mpeg", ".mpg"}
 
 
@@ -34,6 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     kaggle.add_argument(
         "--root",
         default="data/raw/kaggle_fall_video",
+    )
+
+    thermal = subparsers.add_parser("thermal-mannequin")
+    thermal.add_argument(
+        "--root",
+        default="data/raw/thermal_mannequin",
     )
     return parser
 
@@ -155,10 +162,48 @@ def download_kaggle(root: Path) -> dict[str, object]:
     }
 
 
+def download_thermal_mannequin(root: Path) -> dict[str, object]:
+    import kagglehub
+
+    root.mkdir(parents=True, exist_ok=True)
+    existing = _video_count(root)
+    if existing:
+        return {
+            "dataset": "Thermal Mannequin Fall Image Dataset",
+            "status": "already_present",
+            "video_root": str(root.resolve()),
+            "videos": existing,
+        }
+    print("Downloading Thermal Mannequin Fall Image Dataset...", flush=True)
+    resolved = Path(
+        kagglehub.dataset_download(
+            THERMAL_MANNEQUIN_REPO,
+            output_dir=str(root),
+        )
+    )
+    count = _video_count(root)
+    if not count:
+        count = _video_count(resolved)
+    if not count:
+        raise RuntimeError(
+            "Thermal mannequin download completed but no videos were found. "
+            "The dataset may have been restructured — check its Kaggle page."
+        )
+    return {
+        "dataset": "Thermal Mannequin Fall Image Dataset",
+        "status": "downloaded",
+        "video_root": str(root.resolve()),
+        "resolved_path": str(resolved.resolve()),
+        "videos": count,
+    }
+
+
 def main() -> int:
     args = build_parser().parse_args()
     if args.dataset == "omnifall-of-syn":
         result = download_omnifall(Path(args.root), args.keep_archive)
+    elif args.dataset == "thermal-mannequin":
+        result = download_thermal_mannequin(Path(args.root))
     else:
         result = download_kaggle(Path(args.root))
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)

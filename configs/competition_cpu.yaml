@@ -1,0 +1,37 @@
+runtime:
+  backend: ultralytics
+  device: cpu
+
+pose:
+  model: models/pose/yolov8n-pose.pt
+  image_size: 512
+  confidence: 0.05
+
+video:
+  sample_fps: 12
+
+tracking:
+  iou_threshold: 0.30
+  max_missing_frames: 8
+
+features:
+  keypoint_confidence: 0.25
+  lying_aspect_ratio: 1.15
+  lying_torso_angle: 60.0
+
+temporal:
+  type: tcn
+  model: models/temporal/tcn.pt
+  fall_label: fall
+  window_size: 32
+  minimum_frames: 8
+
+alarm:
+  suspect_threshold: 0.10
+  confirm_threshold: 0.10
+  reset_threshold: 0.05
+  confirm_frames: 1
+  reset_frames: 3
+  lying_seconds: 0.00
+  recovery_frames: 3
+  recovery_seconds: 1.00
