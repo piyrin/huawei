@@ -35,6 +35,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stride", type=int, default=8)
     parser.add_argument("--minimum-coverage", type=float, default=0.70)
     parser.add_argument("--augment-train-copies", type=int, default=1)
+    parser.add_argument(
+        "--augmentation-profile",
+        choices=("legacy", "robust"),
+        default="legacy",
+        help=(
+            "Pose-feature augmentation policy. 'robust' adds structured "
+            "occlusion, confidence attenuation, short missing runs, time "
+            "warping and track drift to training copies only."
+        ),
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--summary",
@@ -160,7 +170,11 @@ def main() -> int:
             if split == "train":
                 for _ in range(args.augment_train_copies):
                     append_sample(
-                        augment_pose_window(window, rng),
+                        augment_pose_window(
+                            window,
+                            rng,
+                            profile=args.augmentation_profile,
+                        ),
                         True,
                         True,
                     )
@@ -213,6 +227,7 @@ def main() -> int:
         "window_size": args.window_size,
         "stride": args.stride,
         "minimum_coverage": args.minimum_coverage,
+        "augmentation_profile": args.augmentation_profile,
         "seed": args.seed,
     }
     summary_path = Path(args.summary)

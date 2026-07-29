@@ -54,6 +54,7 @@ def main() -> int:
         channels=int(settings["channels"]),
         classes=len(labels),
         dropout=float(settings["dropout"]),
+        pooling=str(settings.get("pooling", "mean")),
     )
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()

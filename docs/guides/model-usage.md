@@ -1,6 +1,6 @@
 # 模型使用说明
 
-本项目实现“YOLOv8n-pose 姿态提取 + 60 维姿态/运动特征 + 轻量 TCN + 多阶段报警状态机”的纯视觉跌倒检测。姿态网络冻结，只训练 TCN。默认实时配置见 `configs/competition.yaml`。
+本项目实现“YOLOv8n-pose 姿态提取 + 60 维姿态/运动特征 + 均值/峰值联合聚合的轻量 TCN + 多阶段报警状态机”的纯视觉跌倒检测。姿态网络冻结，只训练 TCN。默认实时配置见 `configs/competition.yaml`。
 
 ## 1. 环境
 
@@ -91,6 +91,17 @@ python tools/build_sequences.py `
   --stride 8 `
   --augment-train-copies 1
 
+# 二次优化使用独立序列文件，不改写正式基线数据。
+python tools/build_sequences.py `
+  --input-dir data/pose_cache/omnifall `
+  --input-dir data/pose_cache/kaggle `
+  --output data/features/omnifall_sequences_robust.npz `
+  --summary outputs/model_optimization_v2/dataset_summary.json `
+  --window-size 32 `
+  --stride 8 `
+  --augment-train-copies 1 `
+  --augmentation-profile robust
+
 python tools/summarize_pose_cache.py `
   --input-dir data/pose_cache/omnifall `
   --input-dir data/pose_cache/kaggle `
@@ -100,7 +111,7 @@ python tools/summarize_pose_cache.py `
 
 ## 4. 训练、评测和消融
 
-默认使用 AdamW、类别加权交叉熵、最多 80 轮、早停和三个随机种子。模型优先满足验证集跌倒召回率不低于 0.90，再按宏平均 F1 选择；若所有候选均未满足，则按跌倒 F1 最高选择并在训练摘要中记录约束未达。
+正式基线使用 AdamW、类别加权交叉熵、最多 80 轮、早停和三个随机种子。二次优化额外支持类别平衡 Focal Loss、跌倒类别权重倍率、F2 选择和结构化姿态增强；所有候选只在验证集排序，固定测试集和 Kaggle 外部弱标签域在选定候选后才使用。
 
 ```powershell
 python tools/train_tcn.py `
@@ -108,7 +119,8 @@ python tools/train_tcn.py `
   --output models/temporal/tcn.pt `
   --history outputs/formal/training_summary.json `
   --epochs 80 `
-  --seeds 42,52,62
+  --seeds 42,52,62 `
+  --pooling mean_max
 
 python tools/train_tcn.py `
   --dataset data/features/omnifall_sequences.npz `
@@ -123,11 +135,28 @@ python tools/evaluate.py `
   --checkpoint models/temporal/tcn.pt `
   --baseline-checkpoint models/temporal/tcn_no_aug.pt `
   --output outputs/formal/metrics.json
+
+# 两阶段验证集搜索：单种子筛选六组配置，前三名使用42/52/62复训。
+python tools/run_tcn_optimization.py `
+  --dataset data/features/omnifall_sequences_robust.npz `
+  --baseline-summary outputs/formal/training_summary.json `
+  --output-dir outputs/model_optimization_v2/search `
+  --device cuda:0 `
+  --stage all `
+  --top-k 3
+
+# 对唯一选定候选执行固定测试，并应用无回退门槛。
+python tools/accept_tcn_candidate.py `
+  --baseline-metrics outputs/formal/metrics.json `
+  --candidate-metrics outputs/model_optimization_v2/candidate_metrics.json `
+  --baseline-checkpoint models/temporal/tcn.pt `
+  --candidate-checkpoint outputs/model_optimization_v2/search/final/focal_inverse_c64/model.pt `
+  --output outputs/model_optimization_v2/acceptance_report.json
 ```
 
-评测 JSON 包含六类混淆矩阵、逐类 Precision/Recall/F1、宏平均 F1、事件级 TP/FP/FN、每小时误报和报警延迟，并按数据集、模态和图像变体分层。
+评测 JSON 包含六类混淆矩阵、逐类 Precision/Recall/F1、宏平均 F1、事件级 TP/FP/FN、每小时误报和报警延迟，并按数据集、模态和图像变体分层。均值+峰值聚合同时保留完整动作背景和短时运动峰值；旧检查点未记录 `pooling` 时仍按原来的均值聚合加载。
 
-正式验证集联合校准得到 `suspect=0.10、confirm=0.10、reset=0.05、confirm_frames=1、lying_seconds=0`，已写入 `configs/competition.yaml`。这里的一个确认窗口包含 32 帧、约 2.67 秒姿态序列，不是单帧触发；部署到新摄像头位置后仍应使用连续居家录像复校。
+正式验证集联合校准得到 `suspect=0.10、confirm=0.10、reset=0.05、confirm_frames=1、lying_seconds=0`，已写入 `configs/competition.yaml`。这里的一个确认窗口包含 32 帧、约 2.67 秒姿态序列，不是单帧触发；部署到新摄像头位置后仍应使用连续居家录像复校。二次优化候选虽然提高 Recall，但事件 F1、误报频率和遮挡 F1 未同时通过门槛，因此正式权重保持不变。
 
 ## 5. 实时演示
 
@@ -179,6 +208,8 @@ python tools/benchmark_pipeline.py `
 
 基准计时范围为“已解码 BGR 帧 → 姿态 → 跟踪 → 60维特征 → TCN → 状态机”，不包含视频解码、画面显示和日志 I/O；输入文件分辨率仍会被记录，用于证明 1080P 输入链路可用。
 
+`pose.half` 可用于测试 CUDA FP16，但应以目标设备 A/B 基准为准。本轮重新验证中，RTX 5060 Laptop GPU 的预解码 1080P 链路 P95 为 FP32 15.03 ms、FP16 19.48 ms，因此正式配置保持 FP32；这些数据不是 NPU 实测。
+
 ## 7. RKNN 准备
 
 RKNN 转换应在与目标开发板匹配的 Ubuntu/RKNN-Toolkit2 环境执行：
@@ -211,6 +242,9 @@ models/temporal/tcn.onnx
 outputs/formal/training_summary.json
 outputs/formal/metrics.json
 outputs/formal/pipeline_benchmark.json
+outputs/model_optimization_v2/acceptance_report.json
+outputs/model_optimization_v2/model_profile.json
+outputs/model_optimization_v2/benchmark_fp32.json
 docs/端侧实时跌倒检测_端到端算法解决方案.docx
 ```
 

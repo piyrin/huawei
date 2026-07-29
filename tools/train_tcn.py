@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 
@@ -35,10 +36,40 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument(
+        "--loss",
+        choices=("cross_entropy", "focal"),
+        default="cross_entropy",
+    )
+    parser.add_argument("--focal-gamma", type=float, default=1.5)
+    parser.add_argument(
+        "--class-weighting",
+        choices=("inverse", "effective"),
+        default="inverse",
+    )
+    parser.add_argument("--effective-beta", type=float, default=0.9999)
+    parser.add_argument("--class-weight-cap", type=float, default=4.0)
+    parser.add_argument("--fall-weight-scale", type=float, default=1.0)
+    parser.add_argument(
+        "--pooling",
+        choices=("mean", "last", "mean_max"),
+        default="mean_max",
+        help=(
+            "Temporal aggregation before classification. 'mean_max' preserves "
+            "both full-window context and short motion peaks."
+        ),
+    )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seeds", default="42,52,62")
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--minimum-fall-recall", type=float, default=0.90)
+    parser.add_argument("--minimum-fall-precision", type=float, default=0.0)
+    parser.add_argument(
+        "--selection-beta",
+        type=float,
+        default=1.0,
+        help="F-beta used to select recall-oriented checkpoints",
+    )
     parser.add_argument(
         "--validation-variant",
         default="original",
@@ -53,6 +84,83 @@ def build_parser() -> argparse.ArgumentParser:
         default="outputs/training_summary.json",
     )
     return parser
+
+
+class ClassBalancedFocalLoss(nn.Module):
+    def __init__(
+        self,
+        *,
+        gamma: float = 1.5,
+        weight: torch.Tensor | None = None,
+    ) -> None:
+        super().__init__()
+        if gamma < 0.0:
+            raise ValueError("focal gamma must be non-negative")
+        self.gamma = float(gamma)
+        if weight is None:
+            self.register_buffer("weight", None)
+        else:
+            self.register_buffer("weight", weight.detach().clone())
+
+    def forward(
+        self,
+        logits: torch.Tensor,
+        targets: torch.Tensor,
+    ) -> torch.Tensor:
+        log_probabilities = F.log_softmax(logits, dim=1)
+        target_log_probabilities = log_probabilities.gather(
+            1,
+            targets.unsqueeze(1),
+        ).squeeze(1)
+        probabilities = target_log_probabilities.exp()
+        losses = -((1.0 - probabilities) ** self.gamma)
+        losses = losses * target_log_probabilities
+        if self.weight is not None:
+            sample_weights = self.weight.gather(0, targets)
+            losses = losses * sample_weights
+            return losses.sum() / sample_weights.sum().clamp_min(1e-12)
+        return losses.mean()
+
+
+def _class_weights(
+    counts: np.ndarray,
+    *,
+    mode: str,
+    effective_beta: float,
+    cap: float,
+    fall_index: int,
+    fall_scale: float,
+) -> np.ndarray:
+    if cap <= 0.0:
+        raise ValueError("class-weight-cap must be positive")
+    if fall_scale <= 0.0:
+        raise ValueError("fall-weight-scale must be positive")
+    values = np.asarray(counts, dtype=np.float64)
+    if np.any(values <= 0.0):
+        raise ValueError("class counts must all be positive")
+    if mode == "effective":
+        if not 0.0 < effective_beta < 1.0:
+            raise ValueError("effective-beta must be between 0 and 1")
+        weights = (1.0 - effective_beta) / (
+            1.0 - np.power(effective_beta, values)
+        )
+        weights *= len(weights) / np.sum(weights)
+    elif mode == "inverse":
+        weights = np.sum(values) / (values * len(values))
+    else:
+        raise ValueError(f"Unsupported class weighting: {mode}")
+    weights[fall_index] *= fall_scale
+    return np.clip(weights, 0.25, cap).astype(np.float32)
+
+
+def _f_beta(precision: float, recall: float, beta: float) -> float:
+    if beta <= 0.0:
+        raise ValueError("selection-beta must be positive")
+    beta_squared = beta * beta
+    denominator = beta_squared * precision + recall
+    if denominator <= 0.0:
+        return 0.0
+    return (1.0 + beta_squared) * precision * recall / denominator
 
 
 def _resolve_device(name: str) -> torch.device:
@@ -77,15 +185,28 @@ def _selection_score(
     report: dict[str, object],
     validation_loss: float,
     minimum_recall: float,
-) -> tuple[float, float, float, float]:
+    minimum_precision: float,
+    beta: float,
+) -> tuple[float, ...]:
     per_class = report["per_class"]
     fall = per_class.get("fall", {})
+    precision = float(fall.get("precision", 0.0))
     recall = float(fall.get("recall", 0.0))
     fall_f1 = float(fall.get("f1", 0.0))
+    fall_f_beta = _f_beta(precision, recall, beta)
     macro_f1 = float(report["macro_f1"])
-    if recall >= minimum_recall:
-        return (1.0, macro_f1, fall_f1, -validation_loss)
-    return (0.0, fall_f1, macro_f1, -validation_loss)
+    constraint_met = (
+        recall >= minimum_recall and precision >= minimum_precision
+    )
+    return (
+        float(constraint_met),
+        fall_f_beta,
+        recall,
+        precision,
+        macro_f1,
+        fall_f1,
+        -validation_loss,
+    )
 
 
 def _evaluate(
@@ -121,6 +242,12 @@ def _evaluate(
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.focal_gamma < 0.0:
+        raise ValueError("focal-gamma must be non-negative")
+    if not 0.0 <= args.minimum_fall_precision <= 1.0:
+        raise ValueError("minimum-fall-precision must be in [0, 1]")
+    if args.selection_beta <= 0.0:
+        raise ValueError("selection-beta must be positive")
     seeds = [int(item.strip()) for item in args.seeds.split(",") if item.strip()]
     if not seeds:
         raise ValueError("At least one seed is required")
@@ -198,11 +325,14 @@ def main() -> int:
         targets[train_indices],
         minlength=len(label_names),
     ).astype(np.float32)
-    weights = len(train_indices) / np.maximum(
-        counts * len(label_names),
-        1.0,
+    weights = _class_weights(
+        counts,
+        mode=args.class_weighting,
+        effective_beta=args.effective_beta,
+        cap=args.class_weight_cap,
+        fall_index=label_to_index["fall"],
+        fall_scale=args.fall_weight_scale,
     )
-    weights = np.clip(weights, 0.25, 4.0)
 
     def make_loader(
         indices: np.ndarray,
@@ -244,6 +374,7 @@ def main() -> int:
             channels=args.channels,
             classes=len(label_names),
             dropout=args.dropout,
+            pooling=args.pooling,
         ).to(device)
         optimizer = torch.optim.AdamW(
             model.parameters(),
@@ -254,9 +385,14 @@ def main() -> int:
             optimizer,
             T_max=max(1, args.epochs),
         )
-        loss_function = nn.CrossEntropyLoss(
-            weight=torch.from_numpy(weights).to(device)
-        )
+        loss_weights = torch.from_numpy(weights).to(device)
+        if args.loss == "focal":
+            loss_function = ClassBalancedFocalLoss(
+                gamma=args.focal_gamma,
+                weight=loss_weights,
+            )
+        else:
+            loss_function = nn.CrossEntropyLoss(weight=loss_weights)
         seed_output = output.with_name(f"{output.stem}_seed{seed}{output.suffix}")
         history: list[dict[str, object]] = []
         best_score: tuple[float, ...] | None = None
@@ -289,14 +425,23 @@ def main() -> int:
                 report,
                 validation_loss,
                 args.minimum_fall_recall,
+                args.minimum_fall_precision,
+                args.selection_beta,
             )
+            fall_metrics = report["per_class"].get("fall", {})
             row = {
                 "epoch": epoch,
                 "train_loss": average_loss,
                 "validation_loss": validation_loss,
                 "learning_rate": optimizer.param_groups[0]["lr"],
                 "macro_f1": report["macro_f1"],
-                "fall": report["per_class"].get("fall", {}),
+                "fall": fall_metrics,
+                "fall_f_beta": _f_beta(
+                    float(fall_metrics.get("precision", 0.0)),
+                    float(fall_metrics.get("recall", 0.0)),
+                    args.selection_beta,
+                ),
+                "selection_beta": args.selection_beta,
                 "selection_score": list(score),
             }
             history.append(row)
@@ -326,6 +471,7 @@ def main() -> int:
                             "input_features": int(features.shape[-1]),
                             "channels": args.channels,
                             "dropout": args.dropout,
+                            "pooling": args.pooling,
                             "window_size": int(features.shape[1]),
                         },
                         "training_config": {
@@ -337,6 +483,16 @@ def main() -> int:
                             "weight_decay": args.weight_decay,
                             "class_weights": weights.tolist(),
                             "minimum_fall_recall": args.minimum_fall_recall,
+                            "minimum_fall_precision": (
+                                args.minimum_fall_precision
+                            ),
+                            "selection_beta": args.selection_beta,
+                            "loss": args.loss,
+                            "focal_gamma": args.focal_gamma,
+                            "class_weighting": args.class_weighting,
+                            "effective_beta": args.effective_beta,
+                            "class_weight_cap": args.class_weight_cap,
+                            "fall_weight_scale": args.fall_weight_scale,
                             "original_only": args.original_only,
                         },
                         "data_summary": {

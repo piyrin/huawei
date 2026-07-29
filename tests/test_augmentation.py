@@ -35,6 +35,28 @@ class AugmentationTests(unittest.TestCase):
         np.testing.assert_allclose(first, second)
         self.assertEqual(first.shape, values.shape)
 
+    def test_robust_pose_augmentation_is_reproducible(self) -> None:
+        values = np.ones((32, 60), dtype=np.float32)
+        values[:, :51] = np.tile(
+            np.asarray([0.5, 0.5, 0.9], dtype=np.float32),
+            17,
+        )
+        first = augment_pose_window(
+            values,
+            np.random.default_rng(17),
+            profile="robust",
+        )
+        second = augment_pose_window(
+            values,
+            np.random.default_rng(17),
+            profile="robust",
+        )
+        np.testing.assert_allclose(first, second)
+        self.assertEqual(first.shape, values.shape)
+        self.assertTrue(np.isfinite(first).all())
+        self.assertTrue(np.all((first[:, 57:60] >= 0.0)))
+        self.assertTrue(np.all((first[:, 57:60] <= 1.0)))
+
 
 if __name__ == "__main__":
     unittest.main()

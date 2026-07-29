@@ -37,6 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default="outputs/tcn_metrics.json")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--minimum-fall-recall", type=float, default=0.90)
+    parser.add_argument(
+        "--minimum-threshold",
+        type=float,
+        default=0.10,
+        help="Lowest fall probability considered during calibration",
+    )
     parser.add_argument("--event-gap", type=float, default=1.0)
     parser.add_argument("--match-tolerance", type=float, default=1.0)
     return parser
@@ -65,6 +71,7 @@ def _load_checkpoint_predictions(
         channels=int(settings["channels"]),
         classes=len(labels),
         dropout=float(settings["dropout"]),
+        pooling=str(settings.get("pooling", "mean")),
     )
     model.load_state_dict(checkpoint["state_dict"])
     model.to(device).eval()
@@ -88,11 +95,12 @@ def _tune_threshold(
     probabilities: np.ndarray,
     targets: np.ndarray,
     minimum_recall: float,
+    minimum_threshold: float,
 ) -> dict[str, object]:
     best: tuple[tuple[float, float, float], float, dict[str, float | int]] | None = (
         None
     )
-    for threshold in np.linspace(0.10, 0.90, 81):
+    for threshold in np.linspace(minimum_threshold, 0.90, 89):
         metrics = binary_metrics(targets, probabilities >= threshold)
         recall = float(metrics["recall"])
         f1 = float(metrics["f1"])
@@ -162,17 +170,32 @@ def _tune_state_machine(
     targets: np.ndarray,
     *,
     minimum_recall: float,
+    minimum_threshold: float,
     event_gap: float,
     match_tolerance: float,
 ) -> dict[str, object]:
     best: tuple[tuple[float, ...], dict[str, float | int], dict[str, object]] | None = None
-    for threshold in np.linspace(0.10, 0.85, 16):
+    threshold_values = np.unique(
+        np.concatenate(
+            [
+                np.asarray([minimum_threshold], dtype=np.float64),
+                np.linspace(max(0.05, minimum_threshold), 0.85, 17),
+            ]
+        )
+    )
+    for threshold in threshold_values:
         for confirm_frames in (1, 2, 3):
             for lying_seconds in (0.0, 0.4, 0.8):
                 settings: dict[str, float | int] = {
-                    "suspect_threshold": max(0.10, float(threshold) - 0.15),
+                    "suspect_threshold": max(
+                        minimum_threshold,
+                        float(threshold) - 0.15,
+                    ),
                     "confirm_threshold": float(threshold),
-                    "reset_threshold": max(0.05, float(threshold) - 0.35),
+                    "reset_threshold": max(
+                        max(0.01, min(0.05, minimum_threshold / 2.0)),
+                        float(threshold) - 0.35,
+                    ),
                     "confirm_frames": confirm_frames,
                     "reset_frames": 3,
                     "lying_seconds": lying_seconds,
@@ -328,6 +351,8 @@ def _event_subset_report(
 
 def main() -> int:
     args = build_parser().parse_args()
+    if not 0.0 < args.minimum_threshold < 0.90:
+        raise ValueError("minimum-threshold must be between 0 and 0.90")
     device = _resolve_device(args.device)
     with np.load(args.dataset, allow_pickle=False) as payload:
         features = payload["features"].astype(np.float32)
@@ -372,6 +397,7 @@ def main() -> int:
         all_probabilities[validation_selector, fall_index],
         targets[validation_selector] == fall_index,
         args.minimum_fall_recall,
+        args.minimum_threshold,
     )
     threshold = float(tuning["threshold"])
 
@@ -408,6 +434,7 @@ def main() -> int:
         lying_flags[validation_selector],
         truth_flags[validation_selector],
         minimum_recall=args.minimum_fall_recall,
+        minimum_threshold=args.minimum_threshold,
         event_gap=args.event_gap,
         match_tolerance=args.match_tolerance,
     )
@@ -569,6 +596,7 @@ def main() -> int:
             baseline_probabilities[validation_selector, fall_index],
             targets[validation_selector] == fall_index,
             args.minimum_fall_recall,
+            args.minimum_threshold,
         )
         baseline_threshold = float(baseline_tuning["threshold"])
         baseline_predictions = baseline_probabilities.argmax(axis=1)
@@ -584,6 +612,7 @@ def main() -> int:
             lying_flags[validation_selector],
             truth_flags[validation_selector],
             minimum_recall=args.minimum_fall_recall,
+            minimum_threshold=args.minimum_threshold,
             event_gap=args.event_gap,
             match_tolerance=args.match_tolerance,
         )

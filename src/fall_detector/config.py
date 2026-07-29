@@ -13,6 +13,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "model": "models/pose/yolov8n-pose.pt",
         "image_size": 512,
         "confidence": 0.35,
+        "half": False,
     },
     "video": {"sample_fps": 12},
     "tracking": {"iou_threshold": 0.30, "max_missing_frames": 8},

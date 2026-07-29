@@ -78,6 +78,7 @@ def main() -> int:
         channels=int(settings["channels"]),
         classes=len(checkpoint["labels"]),
         dropout=float(settings["dropout"]),
+        pooling=str(settings.get("pooling", "mean")),
     )
     temporal_model.load_state_dict(checkpoint["state_dict"])
     temporal_parameters = sum(

@@ -17,6 +17,7 @@ class UltralyticsPoseBackend(PoseBackend):
         image_size: int = 512,
         confidence: float = 0.35,
         device: str = "cpu",
+        half: bool = False,
     ) -> None:
         project_root = Path(__file__).resolve().parents[3]
         config_root = project_root / "outputs" / ".ultralytics"
@@ -38,6 +39,7 @@ class UltralyticsPoseBackend(PoseBackend):
         self.image_size = int(image_size)
         self.confidence = float(confidence)
         self.device = device
+        self.half = bool(half and str(device).lower().startswith("cuda"))
         self._model: Any = YOLO(self.model_path)
 
     @staticmethod
@@ -58,6 +60,7 @@ class UltralyticsPoseBackend(PoseBackend):
             imgsz=self.image_size,
             conf=self.confidence,
             device=self.device,
+            half=self.half,
             verbose=False,
         )
 

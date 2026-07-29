@@ -66,6 +66,7 @@ def augment_pose_window(
     values: np.ndarray,
     rng: np.random.Generator,
     *,
+    profile: str = "legacy",
     coordinate_jitter: float = 0.012,
     joint_dropout: float = 0.06,
     temporal_jitter: int = 1,
@@ -73,17 +74,109 @@ def augment_pose_window(
     output = np.asarray(values, dtype=np.float32).copy()
     if output.ndim != 2 or output.shape[1] < 60:
         raise ValueError("Expected pose window shaped [time, >=60]")
+    if profile not in {"legacy", "robust"}:
+        raise ValueError(f"Unsupported pose augmentation profile: {profile}")
+
+    if profile == "robust" and len(output) > 3:
+        # Resample inside the original causal window. This changes action speed
+        # without introducing frames from after the labelled endpoint.
+        target_times = np.arange(len(output), dtype=np.float32)
+        center = (len(output) - 1) * 0.5
+        scale = float(rng.uniform(0.84, 1.16))
+        source_times = np.clip(
+            (target_times - center) * scale + center,
+            0.0,
+            float(len(output) - 1),
+        )
+        warped = np.empty_like(output)
+        for feature_index in range(output.shape[1]):
+            warped[:, feature_index] = np.interp(
+                source_times,
+                target_times,
+                output[:, feature_index],
+            )
+        output = warped
+        output[:, 57:60] = (output[:, 57:60] >= 0.5).astype(np.float32)
+
+        # Simulate a short frozen/interpolated run from tracking or decoding.
+        if float(rng.random()) < 0.45:
+            missing_length = int(rng.integers(1, min(4, len(output) - 1)))
+            missing_start = int(
+                rng.integers(1, max(2, len(output) - missing_length))
+            )
+            output[missing_start : missing_start + missing_length] = output[
+                missing_start - 1
+            ]
 
     keypoints = output[:, :51].reshape(len(output), 17, 3)
+    jitter = coordinate_jitter * (1.25 if profile == "robust" else 1.0)
     coordinate_noise = rng.normal(
         0.0,
-        coordinate_jitter,
+        jitter,
         size=keypoints[:, :, :2].shape,
     ).astype(np.float32)
     visible = keypoints[:, :, 2:3] > 0.0
     keypoints[:, :, :2] += coordinate_noise * visible
-    dropped = rng.random((len(output), 17)) < joint_dropout
+    dropout = joint_dropout * (1.20 if profile == "robust" else 1.0)
+    dropped = rng.random((len(output), 17)) < dropout
     keypoints[dropped] = 0.0
+
+    if profile == "robust":
+        joint_groups = (
+            np.asarray([0, 1, 2, 3, 4], dtype=np.int64),
+            np.asarray([5, 7, 9], dtype=np.int64),
+            np.asarray([6, 8, 10], dtype=np.int64),
+            np.asarray([11, 13, 15], dtype=np.int64),
+            np.asarray([12, 14, 16], dtype=np.int64),
+            np.asarray([5, 6, 11, 12], dtype=np.int64),
+        )
+        if float(rng.random()) < 0.75:
+            span_length = int(
+                rng.integers(
+                    max(2, len(output) // 8),
+                    max(3, len(output) // 3 + 1),
+                )
+            )
+            span_start = int(
+                rng.integers(0, max(1, len(output) - span_length + 1))
+            )
+            group = joint_groups[int(rng.integers(0, len(joint_groups)))]
+            keypoints[span_start : span_start + span_length, group] = 0.0
+
+        if float(rng.random()) < 0.70:
+            span_length = int(
+                rng.integers(
+                    max(2, len(output) // 6),
+                    max(3, len(output) // 2 + 1),
+                )
+            )
+            span_start = int(
+                rng.integers(0, max(1, len(output) - span_length + 1))
+            )
+            group = joint_groups[int(rng.integers(0, len(joint_groups)))]
+            attenuation = float(rng.uniform(0.25, 0.70))
+            selected = keypoints[
+                span_start : span_start + span_length,
+                group,
+            ]
+            selected[:, :, 2] *= attenuation
+            low_confidence = selected[:, :, 2] < 0.25
+            selected[:, :, :2][low_confidence] = 0.0
+
+        # Small camera/track drift is shared across visible joints and time.
+        drift_end = rng.uniform(-0.035, 0.035, size=(1, 1, 2)).astype(
+            np.float32
+        )
+        drift = np.linspace(
+            0.0,
+            1.0,
+            len(output),
+            dtype=np.float32,
+        ).reshape(-1, 1, 1)
+        keypoints[:, :, :2] += drift * drift_end * (
+            keypoints[:, :, 2:3] > 0.0
+        )
+
     keypoints[:, :, :2] = np.clip(keypoints[:, :, :2], -0.25, 1.25)
     keypoints[:, :, 2] = np.clip(keypoints[:, :, 2], 0.0, 1.0)
     output[:, :51] = keypoints.reshape(len(output), 51)
@@ -98,7 +191,12 @@ def augment_pose_window(
             output[:-offset] = output[offset:]
             output[-offset:] = output[-offset - 1]
 
-    extras_noise = rng.normal(0.0, 0.01, size=output[:, 51:57].shape)
+    extras_sigma = 0.014 if profile == "robust" else 0.01
+    extras_noise = rng.normal(
+        0.0,
+        extras_sigma,
+        size=output[:, 51:57].shape,
+    )
     output[:, 51:57] += extras_noise.astype(np.float32)
     output[:, 57:60] = np.clip(output[:, 57:60], 0.0, 1.0)
     return output

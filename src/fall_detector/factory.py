@@ -26,7 +26,10 @@ def build_pose_backend(config: dict[str, Any]):
     }
 
     if backend_name == "ultralytics":
-        return UltralyticsPoseBackend(**shared_arguments)
+        return UltralyticsPoseBackend(
+            **shared_arguments,
+            half=bool(pose_config.get("half", False)),
+        )
     if backend_name == "onnx":
         return OnnxPoseBackend(**shared_arguments)
     if backend_name == "rknn":
@@ -50,6 +53,7 @@ def build_pipeline(config: dict[str, Any]) -> FallDetectionPipeline:
             labels=temporal_config.get("labels"),
             fall_label=temporal_config.get("fall_label", "fall"),
             device=config["runtime"]["device"],
+            minimum_frames=temporal_config["minimum_frames"],
         )
     else:
         raise ValueError(f"Unsupported temporal model: {temporal_type}")

@@ -31,6 +31,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-frames", type=int, default=300)
     parser.add_argument("--warmup-frames", type=int, default=20)
     parser.add_argument(
+        "--half",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override pose.half for Ultralytics CUDA benchmarking",
+    )
+    parser.add_argument(
         "--output",
         default="outputs/pipeline_benchmark.json",
     )
@@ -63,12 +69,15 @@ def main() -> int:
     capture.release()
 
     base_config = load_config(args.config)
+    if args.half is not None:
+        base_config["pose"]["half"] = args.half
     results: dict[str, object] = {
         "source": str(Path(args.source).resolve()),
         "source_resolution": [width, height],
         "source_fps": fps,
         "source_note": args.source_note,
         "algorithm_input_size": int(base_config["pose"]["image_size"]),
+        "half_precision": bool(base_config["pose"].get("half", False)),
         "timing_scope": (
             "pre-decoded BGR frame through pose, tracking, 60D features, "
             "TCN and state machine; excludes video decode, display and I/O"
