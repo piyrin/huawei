@@ -8,6 +8,12 @@ from fall_detector.config import load_config, modality_profile
 
 
 class ConfigTests(unittest.TestCase):
+    def test_all_shipped_configs_are_valid(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        for path in sorted((project_root / "configs").glob("*.yaml")):
+            with self.subTest(config=path.name):
+                load_config(path)
+
     def test_modality_profiles_override_pose_preprocess_and_alarm(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.yaml"

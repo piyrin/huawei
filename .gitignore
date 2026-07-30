@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.cache/
 .coverage
 htmlcov/
 .ipynb_checkpoints/
@@ -45,6 +46,7 @@ deploy/rknn/*
 # Generated experiment and QA outputs
 outputs/*
 docs/figures/smoke_qa/
+submission/
 
 # Keep the empty runtime directory structure in clean clones
 !models/pose/.gitkeep

@@ -16,7 +16,7 @@
 - 按“数据源×动作类别”均衡采样及训练集困难负样本挖掘
 - 多阶段报警状态机、告警去重、蜂鸣器/JSONL/HTTP 和事前事后短片
 - 数据准备、训练、评测、模型导出和报告生成工具
-- 48 项不依赖外部数据或开发板的自动化测试
+- 58 项不依赖外部数据或开发板的自动化测试
 
 ## 环境
 
@@ -117,6 +117,10 @@ python demo.py `
 按 `Q` 或 `Esc` 退出。HTTP 告警是可选项，只有显式传入
 `--alarm-sinks jsonl,http --webhook-url http://...` 才会启用；网络失败不会中断检测。
 
+RK3588 板端使用固定 640×640 的四输出 Rockchip 姿态图，必须改用
+`configs/rk3588.yaml`；桌面 PyTorch/ONNX 配置保持 512×512，避免把不同静态
+输入合同混用。
+
 ## 项目结构
 
 ```text
@@ -131,9 +135,9 @@ huawei/
 ├─ docs/
 │  ├─ figures/            正式图表与演示截图
 │  ├─ guides/             使用和复现说明
-│  ├─ ppt/                比赛演示文稿
-│  ├─ project/            计划、提纲和待办记录
-│  └─ references/         赛题与参考资料
+│  ├─ 端侧实时跌倒检测_参赛终稿.docx
+│  └─ 华为专项赛道_参赛终稿.pptx
+├─ evidence/              去除本机路径后的关键实验与合规摘要
 ├─ models/
 │  ├─ pose/               姿态权重、ONNX、RKNN
 │  └─ temporal/           TCN 权重与 ONNX
@@ -206,9 +210,6 @@ Precision/Recall/F1=0.857/0.500/0.632，动作 Macro-F1=0.351。
 ## 文档与交付
 
 - [模型使用说明](docs/guides/model-usage.md)
-- [TSF 数据申请模板](docs/guides/tsf-access-request-template.md)
-- [项目计划](docs/project/plan.md)
-- [提交前待办](docs/project/backlog.md)
-- [比赛 PPT（完整证据链版）](docs/ppt/fall_detection_evidence_complete.pptx)
-- [端到端算法方案](docs/端侧实时跌倒检测_端到端算法解决方案.docx)
-- [赛题原文](docs/references/校企协同数字技术大赛方案--华为专项赛道.docx)
+- [评测与合规证据摘要](evidence/README.md)
+- [比赛 PPT（参赛终稿）](docs/华为专项赛道_参赛终稿.pptx)
+- [端到端算法方案（参赛终稿）](docs/端侧实时跌倒检测_参赛终稿.docx)

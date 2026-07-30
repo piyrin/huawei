@@ -64,13 +64,6 @@ class FallDetectionPipeline:
             else 0.0
         )
 
-        # Infrared / thermal preprocessing (training-free adaptation).
-        inference_frame = frame
-        ir_modality = "rgb"
-        if self.preprocessor is not None:
-            inference_frame = self.preprocessor.process(frame)
-            ir_modality = self.preprocessor.last_modality
-
         inference_started = perf_counter()
         detections = self.pose_backend.infer(processed_frame)
         inference_ms = (perf_counter() - inference_started) * 1000.0

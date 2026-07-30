@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-07-30",
+  "scope": "submission_safe_summary_without_local_paths",
+  "solution": {
+    "vision_only": true,
+    "accepted_modalities": [
+      "rgb",
+      "nir",
+      "thermal"
+    ],
+    "uses_depth_or_wearables": false,
+    "native_camera_input_supported": "1080p_or_higher",
+    "algorithm_input": {
+      "desktop_pytorch_onnx": [
+        512,
+        512
+      ],
+      "rockchip_rknn": [
+        640,
+        640
+      ]
+    }
+  },
+  "model_profile": {
+    "pose_parameters": 3295470,
+    "temporal_parameters": 18310,
+    "combined_parameters": 3313780,
+    "combined_fp32_mib": 12.641067504882812,
+    "combined_artifact_mib": 6.601409912109375,
+    "limits": {
+      "parameters_le_20m": true,
+      "fp32_le_80mib": true
+    }
+  },
+  "rgb_frozen_test": {
+    "samples": 4709,
+    "classification_accuracy": 0.7676789127203227,
+    "classification_macro_f1": 0.6241979400244243,
+    "event": {
+      "precision": 0.3515625,
+      "recall": 0.8035714285714286,
+      "f1": 0.48913043478260865,
+      "mean_alarm_delay_s": 0.3194444444444444,
+      "p95_alarm_delay_s": 1.3125
+    },
+    "daily_action_f1": {
+      "bend": 0.25806451612903225,
+      "sit": 0.8463054187192117,
+      "lie": 0.7314629258517034
+    }
+  },
+  "nir_independent_test": {
+    "dataset": "UNN-6",
+    "videos": 36,
+    "samples": 176,
+    "pose_coverage_mean": 0.6898148148148149,
+    "event": {
+      "precision": 0.6363636363636364,
+      "recall": 0.3888888888888889,
+      "f1": 0.4827586206896552,
+      "mean_alarm_delay_s": 0.5771429198128837
+    },
+    "performance_gate_passed": false
+  },
+  "rknn": {
+    "target": "rk3588",
+    "static_onnx_contract_passed": true,
+    "four_output_decoder_tests_passed": true,
+    "board_verified": false,
+    "algorithm_p95_ms": null,
+    "npu_memory_mib": null
+  },
+  "quality": {
+    "automated_tests": 58,
+    "automated_tests_passed": true,
+    "competition_gate": {
+      "passed": 10,
+      "failed_or_missing": 14,
+      "total": 24,
+      "overall_passed": false
+    }
+  },
+  "missing_or_failed_evidence": [
+    "rgb_event_precision_and_f1",
+    "bend_action_f1",
+    "nir_event_recall_and_f1",
+    "nir_pose_coverage",
+    "pytorch_onnx_rknn_consistency",
+    "urfd_camera0_external_rgb_test",
+    "rk3588_native_1080p_p95_latency",
+    "rk3588_npu_memory",
+    "one_hour_continuous_adl_false_alarm_test"
+  ]
+}

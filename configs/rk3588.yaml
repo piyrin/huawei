@@ -1,0 +1,78 @@
+runtime:
+  backend: rknn
+  device: cpu
+  target: rk3588
+
+pose:
+  model: deploy/rknn/yolov8n-pose-int8.rknn
+  # Rockchip's optimized four-output YOLOv8n-pose graph is static 640x640.
+  image_size: 640
+  confidence: 0.25
+  profiles:
+    rgb: {}
+    nir:
+      confidence: 0.20
+    thermal:
+      confidence: 0.20
+
+video:
+  sample_fps: 12
+  modality: rgb
+  directory_fps: 25.0
+
+infrared:
+  strategy: percentile
+  clahe_clip_limit: 2.0
+  clahe_grid_size: 8
+  profiles:
+    rgb: {}
+    nir:
+      strategy: inverted_clahe
+    thermal:
+      strategy: clahe
+
+tracking:
+  iou_threshold: 0.30
+  max_missing_frames: 8
+
+features:
+  keypoint_confidence: 0.25
+  lying_aspect_ratio: 1.15
+  lying_torso_angle: 60.0
+  motion_enabled: false
+  motion_roi_size: 32
+
+temporal:
+  type: tcn
+  model: models/temporal/tcn.pt
+  fall_label: fall
+  window_size: 32
+  minimum_frames: 8
+
+alarm:
+  suspect_threshold: 0.10
+  confirm_threshold: 0.10
+  reset_threshold: 0.05
+  confirm_frames: 1
+  reset_frames: 3
+  lying_seconds: 0.00
+  lying_probability_threshold: 0.50
+  landing_probability_threshold: 0.50
+  confirmation_timeout: 1.50
+  adl_veto_threshold: 0.75
+  high_confidence_threshold: 0.92
+  rule_rescue_threshold: 0.78
+  dynamic_rescue_threshold: 0.72
+  rule_rescue_frames: 2
+  low_reliability_threshold: 0.45
+  low_reliability_confirm_frames: 2
+  recovery_frames: 3
+  recovery_seconds: 1.00
+  profiles:
+    rgb: {}
+    nir:
+      rule_rescue_threshold: 0.75
+      low_reliability_threshold: 0.55
+      low_reliability_confirm_frames: 2
+    thermal:
+      low_reliability_threshold: 0.55

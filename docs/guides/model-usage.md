@@ -427,7 +427,7 @@ python tools/prepare_rknn_calibration.py `
 python tools/benchmark_rknn.py \
   --model deploy/rknn/yolov8n-pose-int8.rknn \
   --video data/board/native_1080p.mp4 \
-  --config configs/competition.yaml \
+  --config configs/rk3588.yaml \
   --warmup-frames 50 \
   --measure-frames 1000 \
   --npu-memory-json outputs/board/rknn_mem_size.json \
@@ -450,9 +450,9 @@ python tools/export_backend_predictions.py --config configs/competition.yaml \
   --model models/pose/yolov8n-pose.onnx --device cpu --frames 100 \
   --output outputs/consistency/onnx.jsonl
 
-python tools/export_backend_predictions.py --config configs/competition.yaml \
+python tools/export_backend_predictions.py --config configs/rk3588.yaml \
   --input data/board/native_1080p.mp4 --backend rknn \
-  --model models/pose/yolov8n-pose-int8.rknn --device cpu --frames 100 \
+  --model deploy/rknn/yolov8n-pose-int8.rknn --device cpu --frames 100 \
   --output outputs/consistency/rknn.jsonl
 
 python tools/compare_backend_predictions.py \
@@ -522,7 +522,7 @@ outputs/formal/continuous_adl_metrics.json
 outputs/model_optimization_v2/acceptance_report.json
 outputs/model_optimization_v2/model_profile.json
 outputs/model_optimization_v2/benchmark_fp32.json
-docs/端侧实时跌倒检测_端到端算法解决方案.docx
+docs/端侧实时跌倒检测_参赛终稿.docx
 ```
 
 所有正式步骤也可在数据下载完成后一次执行：

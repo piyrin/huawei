@@ -6,9 +6,8 @@ from fall_detector.alarm import FallStateMachine
 from fall_detector.config import modality_profile
 from fall_detector.dataset import normalize_modality
 from fall_detector.features import PoseFeatureExtractor
-from fall_detector.ir_preprocess import InfraredPreprocessor
-from fall_detector.pipeline import FallDetectionPipeline
 from fall_detector.infrared import InfraredPreprocessor
+from fall_detector.pipeline import FallDetectionPipeline
 from fall_detector.pose import (
     OnnxPoseBackend,
     RknnPoseBackend,
@@ -50,16 +49,6 @@ def build_pose_backend(
             target=str(runtime_config.get("target", "rk3588")),
         )
     raise ValueError(f"Unsupported runtime backend: {backend_name}")
-
-
-def build_preprocessor(config: dict[str, Any]) -> InfraredPreprocessor | None:
-    """Build an IR preprocessor from the video config section."""
-    video_config = config.get("video", {})
-    modality = str(video_config.get("modality", "auto")).lower().strip()
-    if modality == "rgb":
-        return None
-    colormap = str(video_config.get("ir_colormap", "inferno")).lower().strip()
-    return InfraredPreprocessor(modality=modality, colormap=colormap)
 
 
 def build_pipeline(config: dict[str, Any]) -> FallDetectionPipeline:

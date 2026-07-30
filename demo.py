@@ -65,11 +65,6 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("ultralytics", "onnx", "rknn"),
         help="Override runtime.backend from the config",
     )
-    parser.add_argument(
-        "--modality",
-        choices=("auto", "rgb", "ir"),
-        help="Override video.modality from the config",
-    )
     parser.add_argument("--display", action="store_true")
     parser.add_argument(
         "--dry-run",

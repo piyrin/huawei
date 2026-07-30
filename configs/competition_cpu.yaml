@@ -9,8 +9,19 @@ pose:
 
 video:
   sample_fps: 12
-  modality: auto
-  ir_colormap: inferno
+  modality: rgb
+  directory_fps: 25.0
+
+infrared:
+  strategy: percentile
+  clahe_clip_limit: 2.0
+  clahe_grid_size: 8
+  profiles:
+    rgb: {}
+    nir:
+      strategy: inverted_clahe
+    thermal:
+      strategy: clahe
 
 tracking:
   iou_threshold: 0.30
