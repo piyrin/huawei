@@ -17,6 +17,7 @@ env/
 .idea/
 .vscode/
 .claude/
+.workbuddy/
 .DS_Store
 Thumbs.db
 
