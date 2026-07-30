@@ -21,6 +21,7 @@ MANIFEST_FIELDS = (
 )
 
 LABELS = ("normal", "sit", "bend", "lie", "fall", "fallen")
+MODALITIES = ("rgb", "nir", "thermal")
 LABEL_PRIORITY = {
     "unknown": -1,
     "normal": 0,
@@ -53,6 +54,26 @@ _BEND_PATH_HINTS = (
     "crawl",
 )
 
+_GMDCSA24_LABELS = {
+    "bending": "bend",
+    "drinking": "normal",
+    "eating": "normal",
+    "exercising": "normal",
+    "fall": "fall",
+    "falling": "fall",
+    "kneeling": "bend",
+    "lying": "lie",
+    "picking": "bend",
+    "picking object": "bend",
+    "reading": "normal",
+    "sitting": "sit",
+    "sleeping": "lie",
+    "squatting": "bend",
+    "standing": "normal",
+    "walking": "normal",
+    "writing": "normal",
+}
+
 
 def normalize_split(value: str) -> str:
     normalized = value.strip().lower()
@@ -66,6 +87,30 @@ def normalize_split(value: str) -> str:
     normalized = aliases.get(normalized, normalized)
     if normalized not in {"train", "val", "test"}:
         raise ValueError(f"Unsupported split: {value!r}")
+    return normalized
+
+
+def normalize_modality(value: str) -> str:
+    normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "visible": "rgb",
+        "visible_light": "rgb",
+        "color": "rgb",
+        "synthetic_rgb": "rgb",
+        "infrared": "nir",
+        "near_infrared": "nir",
+        "near_ir": "nir",
+        "far_infrared": "thermal",
+        "far_ir": "thermal",
+        "thermal_ir": "thermal",
+        "long_wave_infrared": "thermal",
+        "lwir": "thermal",
+    }
+    normalized = aliases.get(normalized, normalized)
+    if normalized not in MODALITIES:
+        raise ValueError(
+            f"Unsupported modality: {value!r}; expected one of {MODALITIES}"
+        )
     return normalized
 
 
@@ -89,6 +134,36 @@ def map_omnifall_label(raw_label: str, video_path: str = "") -> str:
             return "bend"
         return "normal"
     raise ValueError(f"Unsupported OmniFall label: {raw_label!r}")
+
+
+def map_gmdcsa24_label(raw_label: str) -> str:
+    """Map a declared GMDCSA24 action without silently accepting unknowns."""
+    normalized = (
+        raw_label.strip()
+        .lower()
+        .replace("_", " ")
+        .replace("-", " ")
+    )
+    normalized = normalized.split("(", 1)[0].strip()
+    if normalized in _GMDCSA24_LABELS:
+        return _GMDCSA24_LABELS[normalized]
+    raise ValueError(f"Unsupported GMDCSA24 label: {raw_label!r}")
+
+
+def map_urfd_posture(value: str | int, *, is_fall_sequence: bool) -> str:
+    """Map official URFD posture metadata to image-only action labels.
+
+    URFD posture metadata is permitted only as ground truth. It must never be
+    appended to a feature vector or provided as an inference input.
+    """
+    posture = int(value)
+    if posture == -1:
+        return "normal"
+    if posture == 0:
+        return "fall"
+    if posture == 1:
+        return "fallen" if is_fall_sequence else "lie"
+    raise ValueError(f"Unsupported URFD posture code: {value!r}")
 
 
 def optional_float(value: str | float | int | None) -> float | None:
@@ -131,7 +206,9 @@ class ManifestRecord:
             video_path=video_path,
             subject_id=str(row.get("subject_id", "")).strip(),
             camera_id=str(row.get("camera_id", "")).strip(),
-            modality=str(row.get("modality", "rgb")).strip() or "rgb",
+            modality=normalize_modality(
+                str(row.get("modality", "rgb")).strip() or "rgb"
+            ),
             start_time=optional_float(row.get("start_time")),
             end_time=optional_float(row.get("end_time")),
             raw_label=raw_label,
@@ -236,11 +313,15 @@ def validate_manifest(
     label_counts: dict[str, dict[str, int]] = defaultdict(
         lambda: defaultdict(int)
     )
+    modality_counts: dict[str, dict[str, int]] = defaultdict(
+        lambda: defaultdict(int)
+    )
     for record in rows:
         video_splits[(record.dataset, record.video_path)].add(record.split)
         if record.subject_id:
             subject_splits[(record.dataset, record.subject_id)].add(record.split)
         label_counts[record.split][record.label] += 1
+        modality_counts[record.split][record.modality] += 1
 
     leaking_videos = sorted(
         f"{dataset}:{video}"
@@ -267,5 +348,9 @@ def validate_manifest(
         "label_counts": {
             split: dict(sorted(counts.items()))
             for split, counts in sorted(label_counts.items())
+        },
+        "modality_counts": {
+            split: dict(sorted(counts.items()))
+            for split, counts in sorted(modality_counts.items())
         },
     }

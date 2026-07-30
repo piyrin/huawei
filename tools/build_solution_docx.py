@@ -69,6 +69,34 @@ def build_parser() -> argparse.ArgumentParser:
         default="outputs/formal/reproducibility_report.json",
     )
     parser.add_argument(
+        "--compliance",
+        default="outputs/formal/compliance_status.json",
+    )
+    parser.add_argument(
+        "--infrared-metrics",
+        default="outputs/formal/infrared_metrics.json",
+    )
+    parser.add_argument(
+        "--rknn-benchmark",
+        default="outputs/formal/rknn_benchmark.json",
+    )
+    parser.add_argument(
+        "--continuous-adl",
+        default="outputs/formal/continuous_adl_metrics.json",
+    )
+    parser.add_argument(
+        "--gmdcsa-pose-summary",
+        default="outputs/gmdcsa24/pose_cache_summary.json",
+    )
+    parser.add_argument(
+        "--gmdcsa-test-metrics",
+        default="outputs/gmdcsa24/subject4_formal_metrics.json",
+    )
+    parser.add_argument(
+        "--cross-domain-screen",
+        default="outputs/multitask_cross_domain_v2/screen_summary.json",
+    )
+    parser.add_argument(
         "--figures",
         default="docs/figures/formal",
     )
@@ -358,8 +386,8 @@ def _cover(document: Document, metrics: dict[str, Any] | None) -> None:
     paragraph = document.add_paragraph()
     paragraph.paragraph_format.space_before = Pt(44)
     run = paragraph.add_run(
-        "适用边界说明｜真实红外与 RK3588 NPU 指标未在无开发板条件下作虚假推断；"
-        "电脑端实测与模拟灰度/低照验证均单独标识。"
+        "适用边界说明｜真实红外结果仅在独立数据产物存在时列为已验证；RK3588 无开发板，"
+        "因此保持 deployment_code_ready / board_unverified，不虚构 P95 或 NPU 内存。"
     )
     _set_run_font(run, 9, color=GRAY)
     document.add_page_break()
@@ -734,6 +762,13 @@ def main() -> int:
     dataset_summary = _load(args.dataset_summary)
     pose_cache_summary = _load(args.pose_cache_summary)
     reproducibility = _load(args.reproducibility)
+    compliance = _load(args.compliance)
+    infrared_metrics = _load(args.infrared_metrics)
+    rknn_benchmark = _load(args.rknn_benchmark)
+    continuous_adl = _load(args.continuous_adl)
+    gmdcsa_pose_summary = _load(args.gmdcsa_pose_summary)
+    gmdcsa_test_metrics = _load(args.gmdcsa_test_metrics)
+    cross_domain_screen = _load(args.cross_domain_screen)
     figures = Path(args.figures)
 
     document = Document()
@@ -746,15 +781,16 @@ def main() -> int:
         document,
         "本方案面向居家养老与本地看护，采用纯视觉输入，不依赖深度图、毫米波雷达或穿戴设备。"
         "系统先用冻结的 YOLOv8n-pose 提取人体框和 17 个关键点，再将空间姿态、身体形态与"
-        "短时运动组合为 60 维特征，最后由轻量 TCN 完成六类动作判别，并通过多阶段状态机"
-        "把窗口级预测转换为稳定的事件级报警。",
+        "短时运动组合为 60 维特征（红外候选可扩展为 68 维），最后由兼容旧接口的多任务"
+        "轻量 TCN 同时输出六类动作、跌落事件和躺卧辅助证据，再由联合状态机把窗口级预测"
+        "转换为稳定的事件级报警。",
     )
     _body(
         document,
         "设计重点对应赛题三大痛点：用六类细粒度动作与时序证据降低跌倒、弯腰、坐下、躺卧"
-        "之间的混淆；用冻结姿态网络和小型 TCN 控制端侧计算；用可见光退化增强、灰度/低照"
-        "独立评测及跨数据集外测提升复杂场景泛化。所有实验表格均由运行产物自动生成；没有"
-        "实机或真实红外证据的项目不会声明已经达标。",
+        "之间的混淆；用冻结姿态网络和小型 TCN 控制端侧计算；用源×动作均衡采样、困难负样本"
+        "课程、可见光退化增强和跨数据集外测提升复杂场景泛化。所有实验表格均由运行产物"
+        "自动生成；没有实机或真实红外证据的项目不会声明已经达标。",
     )
     _callout(
         document,
@@ -768,9 +804,9 @@ def main() -> int:
         [
             ["纯视觉", "RGB/红外视频输入；无深度图与穿戴依赖", "代码配置与端到端演示"],
             ["动作区分", "normal/sit/bend/lie/fall/fallen 六类", "逐类指标与混淆矩阵"],
-            ["复杂场景", "灰度、低照、噪声、模糊、遮挡增强", "按 variant 分层指标"],
-            ["端侧约束", "YOLOv8n-pose + 17.9K TCN", "参数、文件大小、电脑实测"],
-            ["报警实用性", "阈值联合校准 + 多阶段状态机", "事件级误报/小时与延迟"],
+            ["复杂场景", "跨域数据 + 遮挡/抖动/低照/压缩增强", "按数据源/模态分层指标"],
+            ["端侧约束", "YOLOv8n-pose + ≤19K 时序头", "参数、文件大小、RKNN板测门禁"],
+            ["报警实用性", "状态机 + 告警适配器 + 事件短片", "误报/小时、延迟与告警日志"],
         ],
         widths=[1.2, 3.0, 2.1],
     )
@@ -805,12 +841,15 @@ def main() -> int:
         document,
         [
             "读取 1080P 可见光或红外视频，按 12 FPS 送入识别链。",
-            "YOLOv8n-pose 在 512 像素尺度提取人体框和关键点；主训练阶段保持冻结。",
+            "YOLOv8n-pose 在静态输入尺度提取人体框和关键点；默认先验证 640×640 INT8，"
+            "不达标时依次评估 512×512 和 416×416；主训练阶段保持冻结。",
             "IoU 跟踪维持人物身份，短时缺失最多插值 4 帧。",
-            "每帧生成 60 维姿态/运动特征，按 32 帧窗口、8 帧步长形成时序输入。",
-            "轻量 TCN 输出六类概率，验证集联合校准跌倒阈值。",
-            "状态机累计连续证据，确认跌倒、抑制瞬时误报并管理恢复。",
-            "本地输出报警事件、JSONL 日志和叠加可视化视频。",
+            "每帧生成 60 维姿态特征；真红外候选可追加 8 维灰度运动/轮廓特征，"
+            "按 32 帧窗口、8 帧步长形成时序输入。",
+            "多任务 TCN 输出六类、跌落事件和躺卧辅助概率，验证集联合校准阈值。",
+            "状态机要求跌落过渡后 0.4–0.8 秒内出现低位/躺卧落地证据，抑制弯腰、"
+            "静态躺卧、起身和单帧尖峰。",
+            "本地输出结构化 AlarmEvent、JSONL、蜂鸣器/可选 HTTP 回调及事件短片。",
         ],
     )
     _callout(
@@ -827,21 +866,33 @@ def main() -> int:
         [
             [
                 "OmniFall OF-Syn",
-                "主训练/验证/测试",
+                "历史基线；新协议训练/验证",
                 "合成 RGB",
-                "遵循官方视频级随机划分；保留时间段标注",
+                "旧 test 冻结，不再用于阈值或候选选择",
             ],
             [
-                "Kaggle Fall Video Dataset",
-                "外部测试",
+                "GMDCSA24 v2.1",
+                "跨域训练/验证/新测试",
                 "真实 RGB",
-                "不参与训练和阈值选择；仅有整段弱标签",
+                "Subject 1/2 训练、3 验证、4 一次性新测试",
             ],
             [
-                "本地试验视频",
-                "端到端回归",
+                "URFD Camera 0",
+                "外部独立测试",
                 "真实 RGB",
-                "仅验证软件链路和可视化",
+                "仅使用 RGB；深度/加速度不进入模型输入",
+            ],
+            [
+                "UNN-6",
+                "真实红外独立测试",
+                "RGB + NIR",
+                "36 RGB + 36 IR；不训练、不提交原始数据",
+            ],
+            [
+                "TSF（可选补强）",
+                "热红外独立测试",
+                "640×480 thermal",
+                "需申请；获得前保持未验证",
             ],
         ],
         widths=[1.8, 1.3, 1.0, 2.3],
@@ -885,6 +936,47 @@ def main() -> int:
         "需要时还可开启人物级互斥校验。OF-Syn 官方元数据中的 subject_id 统一为 -1，"
         "因此本实验能够证明视频级无泄漏，但不能把该字段当作人物身份互斥证据。",
     )
+    _body(
+        document,
+        "新协议严格按原始视频、人物和摄像机隔离：训练为 OmniFall train + GMDCSA Subject"
+        " 1/2，验证为 OmniFall val + GMDCSA Subject 3；超参数冻结后才允许在 GMDCSA"
+        " Subject 4 与 URFD RGB 上各运行一次。未知动作必须拒绝并写入日志，不能静默映射。"
+        "各批次按“数据源×动作类别”均衡，避免合成数据数量压制新增真实数据。",
+    )
+    if gmdcsa_pose_summary:
+        gmdcsa_coverage = gmdcsa_pose_summary.get("coverage", {})
+        gmdcsa_rejections = gmdcsa_pose_summary.get("rejections", {})
+        _table(
+            document,
+            ["GMDCSA24 实际接入证据", "结果", "边界"],
+            [
+                [
+                    "下载与清单",
+                    "v2.1 归档 1.1GB；159 个视频、4 名受试者",
+                    "Subject 1/2/3/4 分别路由到 train/train/val/test",
+                ],
+                [
+                    "姿态缓存",
+                    (
+                        f"{int(gmdcsa_pose_summary.get('cache_files', 0))} 份；"
+                        f"{int(gmdcsa_pose_summary.get('source_videos_accepted', 0))} 个源视频"
+                    ),
+                    (
+                        f"覆盖率均值 {_fmt(gmdcsa_coverage.get('mean'), 3)}；"
+                        f"P05 {_fmt(gmdcsa_coverage.get('p05'), 3)}"
+                    ),
+                ],
+                [
+                    "拒绝审计",
+                    (
+                        f"{int(gmdcsa_rejections.get('unique_videos', 0))} 个源视频"
+                        "因姿态覆盖不足被拒绝"
+                    ),
+                    "拒绝项保留 JSONL，不以零特征污染训练或测试",
+                ],
+            ],
+            widths=[1.45, 2.35, 2.55],
+        )
     _subtitle(document, "3.3 OmniFall 16 类到六类映射")
     _table(
         document,
@@ -915,7 +1007,7 @@ def main() -> int:
         "规模要求；避免竞赛数据过拟合破坏通用姿态能力；把迭代成本集中在极小的时序模型和"
         "报警逻辑。部署时姿态模型可以独立量化，TCN 亦可单独导出 ONNX。",
     )
-    _subtitle(document, "4.2 60 维姿态/运动特征")
+    _subtitle(document, "4.2 60 维姿态特征与可选 8 维红外运动分支")
     _table(
         document,
         ["特征组", "维度/内容", "作用"],
@@ -924,15 +1016,21 @@ def main() -> int:
             ["身体形态", "宽高比、躯干角度、中心高度", "识别横卧、弯腰和低位姿态"],
             ["短时运动", "下降速度、高度变化率、角速度", "区分跌倒和静态躺卧"],
             ["质量/状态", "可见率、is_lying、low_position", "处理遮挡并为状态机提供证据"],
+            [
+                "红外灰度运动（可选）",
+                "运动能量、轮廓面积/宽高比、重心/速度、灰度统计=8",
+                "姿态置信度低时补充轮廓和运动证据；需用 68 维 TCN 重训",
+            ],
         ],
         widths=[1.25, 2.55, 2.5],
     )
     _subtitle(document, "4.3 轻量 TCN")
     _body(
         document,
-        "TCN 输入形状为 32×60，使用一维时序卷积和残差式局部感受野学习下降、旋转、触地及"
-        "倒地持续模式。模型仅数万参数，相比直接视频 Transformer 或 3D CNN 更适合端侧，"
-        "也能复用离线姿态缓存快速进行三随机种子训练和消融。",
+        "TCN 输入形状为 32×60（可选 32×68），共享一维时序编码器后接六类动作头、"
+        "二分类跌落事件头和躺卧辅助头。固定损失为六类 CE 1.0、事件 Asymmetric Focal"
+        " 1.5、躺卧 BCE 0.5。模型不足 19K 参数，相比视频 Transformer 或 3D CNN 更适合"
+        "端侧，也能复用离线姿态缓存快速进行验证集筛选。",
     )
 
     _title(document, "5. 针对三大痛点的专属优化")
@@ -942,14 +1040,16 @@ def main() -> int:
         [
             "六类标签显式建模 sit、bend、lie、fall、fallen，不把所有非跌倒动作压成一个负类。",
             "32 帧时序窗口同时看到姿态变化速度和最终形态，弥补单帧宽高比规则的不足。",
-            "状态机要求概率、连续帧和倒地持续共同满足，降低弯腰或快速坐下的一过性误报。",
+            "状态机要求“跌落过渡 + 0.4–0.8秒内低位/躺卧”共同满足；单纯弯腰、"
+            "静态躺卧、起身和单帧尖峰不得报警。",
         ],
     )
     _subtitle(document, "5.2 端侧算力不足")
     _bullets(
         document,
         [
-            "选择 nano 级姿态网络，推理输入缩放到 512 像素，但保留 1080P 视频接入。",
+            "选择 nano 级姿态网络，默认评估 640 像素输入，不达标时逐级降到 512/416；"
+            "始终保留原生 1080P 视频接入。",
             "只训练 TCN；姿态网络和 TCN 可分别导出、量化和部署。",
             "姿态结果可以缓存，训练和评测不重复执行最耗时的空间模型。",
         ],
@@ -958,9 +1058,10 @@ def main() -> int:
     _bullets(
         document,
         [
-            "图像增强覆盖灰度、Gamma 低照、对比度、噪声、运动模糊和局部遮挡。",
-            "关键点增强覆盖坐标抖动、关节丢失和时间采样扰动，模拟姿态检测不稳定。",
-            "验证/测试变体单独统计，不参与模型选择；Kaggle 真实视频作为跨域外部测试。",
+            "图像增强覆盖人体区域遮挡、出入画面、仿射抖动、压缩、降采样、运动模糊和低照。",
+            "关键点增强覆盖关节组缺失、短时跟踪冻结、速度变化、轨迹漂移和置信度衰减。",
+            "弯腰、拾物、坐下、躺卧和起身进入困难负样本课程；仅从训练切分挖掘。",
+            "红外预处理比较百分位、CLAHE 和极性反转；真实红外独立报告，不与模拟灰度混合。",
         ],
     )
 
@@ -977,19 +1078,39 @@ def main() -> int:
         [
             ["采样/窗口", "12 FPS；32 帧；步长 8"],
             ["优化器", "AdamW，初始学习率 1e-3，权重衰减 1e-4"],
-            ["损失", "类别加权交叉熵"],
-            ["训练轮次", "最多 80 轮；patience=10 早停"],
+            ["损失", "六类CE 1.0 + 事件Asymmetric Focal 1.5 + 躺卧BCE 0.5"],
+            ["均衡", "按数据源×动作类别均衡采样；训练集内困难负样本课程"],
+            ["训练轮次", "筛选最多40轮；正式复训最多80轮；验证集早停"],
             ["随机种子", "42、52、62"],
-            ["模型选择", "先满足跌倒 Recall≥0.90，再按 Macro-F1、跌倒 F1、验证损失排序"],
+            [
+                "模型选择",
+                "Recall≥0.80、Precision≥0.50、事件F1≥0.60，bend/sit/lie F1"
+                "≥0.50/0.80/0.70；通过后最大化最差数据域F1",
+            ],
             ["归一化", "仅用训练集计算 60 维均值和标准差，写入检查点"],
         ],
         widths=[1.5, 4.8],
     )
-    _body(
-        document,
-        "检查点同时保存标签顺序、模型配置、数据样本/来源数量、类别权重、最佳轮次、验证指标"
-        "和选择分数。评测阶段只读取检查点中的归一化参数，避免测试信息泄漏。",
-    )
+    if cross_domain_screen and cross_domain_screen.get("candidates"):
+        best_cross_domain = cross_domain_screen["candidates"][0]
+        best_event = best_cross_domain.get("event", {})
+        _body(
+            document,
+            "检查点同时保存标签顺序、模型配置、数据样本/来源数量、最佳轮次、验证指标和选择分数。"
+            "在 OmniFall train/val + GMDCSA Subject 1/2/3 的严格跨域开发集上，修正重复类别"
+            "加权并加入困难负样本后，四个60维候选仍未通过完整门槛；按最差数据域排序的首选"
+            f"事件 Precision/Recall/F1={_fmt(best_event.get('precision'), 3)}/"
+            f"{_fmt(best_event.get('recall'), 3)}/{_fmt(best_event.get('f1'), 3)}，"
+            f"bend/sit/lie F1={_fmt(best_cross_domain.get('bend_f1'), 3)}/"
+            f"{_fmt(best_cross_domain.get('sit_f1'), 3)}/"
+            f"{_fmt(best_cross_domain.get('lie_f1'), 3)}。因此自动拒绝且没有覆盖正式模型；"
+            "旧 OmniFall test 未被再次读取，68维候选等待对应运动特征缓存。",
+        )
+    else:
+        _body(
+            document,
+            "跨域候选结果尚未生成；在候选通过全部验证门槛前不得覆盖正式模型或读取独立测试集。",
+        )
 
     _title(document, "7. 阈值校准与报警状态机")
     _figure(
@@ -1000,26 +1121,137 @@ def main() -> int:
     )
     _body(
         document,
-        "验证集先在 0.10–0.90 范围内校准窗口级跌倒阈值；随后联合搜索状态机确认阈值"
-        "（0.10–0.85）、连续确认窗口数（1/2/3）和倒地持续时间（0/0.4/0.8秒）。每个确认"
-        "窗口本身聚合 32 帧、约 2.67 秒姿态序列，因此“1 个确认窗口”并非单帧触发。联合选择"
-        "优先满足事件级跌倒召回约束，再降低每小时误报并优化事件 F1 与延迟。状态机使用"
-        " suspect、confirm、reset 三阈值及恢复计数管理事件生命周期，可合并相邻预测、"
-        "过滤孤立高分窗口，并输出可解释的确认与恢复事件。",
+        "验证集校准六类和事件阈值；事件头达到阈值后进入疑似，必须在0.4–0.8秒内观察到"
+        "低位或躺卧落地证据才确认。每个窗口聚合32帧、约2.67秒姿态序列，状态机还会拒绝"
+        "单帧尖峰、单纯弯腰、静态躺卧和起身。阈值搜索受事件Recall≥0.80约束，并按最差"
+        "数据域F1、误报和延迟排序；新候选未过门槛时继续保留冻结正式模型。",
     )
 
     _add_results(document, metrics, training, benchmark, profile, figures)
+    if gmdcsa_test_metrics:
+        gmdcsa_classification = gmdcsa_test_metrics.get("classification", {})
+        gmdcsa_per_class = gmdcsa_classification.get("per_class", {})
+        gmdcsa_events = (
+            gmdcsa_test_metrics.get("events", {})
+            .get("event_tolerance", {})
+            .get("tcn_state_machine", {})
+        )
+        if not gmdcsa_events:
+            gmdcsa_events = (
+                gmdcsa_test_metrics.get("events", {})
+                .get("tcn_state_machine", {})
+            )
+        _subtitle(document, "8.5 GMDCSA24 Subject 4 一次性外部测试")
+        _table(
+            document,
+            ["指标", "实测值", "判定"],
+            [
+                [
+                    "动作 Macro-F1",
+                    _fmt(gmdcsa_classification.get("macro_f1"), 3),
+                    "动作域差异明显，未达成跨域动作识别目标",
+                ],
+                [
+                    "sit / lie / fall F1",
+                    (
+                        f"{_fmt(gmdcsa_per_class.get('sit', {}).get('f1'), 3)} / "
+                        f"{_fmt(gmdcsa_per_class.get('lie', {}).get('f1'), 3)} / "
+                        f"{_fmt(gmdcsa_per_class.get('fall', {}).get('f1'), 3)}"
+                    ),
+                    "该数据没有可用于独立评价的 bend 类",
+                ],
+                [
+                    "事件 Precision / Recall / F1",
+                    (
+                        f"{_fmt(gmdcsa_events.get('precision'), 3)} / "
+                        f"{_fmt(gmdcsa_events.get('recall'), 3)} / "
+                        f"{_fmt(gmdcsa_events.get('f1'), 3)}"
+                    ),
+                    "F1超过0.60，但Recall未达到0.80，不能判为通过",
+                ],
+                [
+                    "误报/小时",
+                    _fmt(gmdcsa_events.get("false_alarms_per_hour"), 1),
+                    "仅约0.039小时短片，不能替代1小时连续居家录像",
+                ],
+            ],
+            widths=[1.7, 2.0, 2.7],
+        )
+    if infrared_metrics:
+        infrared_classification = infrared_metrics.get("classification", {})
+        infrared_events = infrared_metrics.get("events", {})
+        infrared_coverage = infrared_metrics.get("pose_coverage") or {}
+        infrared_per_class = infrared_classification.get("per_class", {})
+        _subtitle(document, "8.6 UNN-6 真实 NIR 独立验证")
+        _table(
+            document,
+            ["证据项", "实测值", "解释"],
+            [
+                [
+                    "数据规模",
+                    (
+                        f"{int(infrared_metrics.get('videos', 0))}视频 / "
+                        f"{int(infrared_metrics.get('sample_count', 0))}窗口"
+                    ),
+                    "独立 test；不训练、不用测试标签调阈值",
+                ],
+                [
+                    "姿态覆盖率",
+                    (
+                        f"均值 {_fmt(infrared_coverage.get('mean'), 3)}；"
+                        f"P05 {_fmt(infrared_coverage.get('p05'), 3)}"
+                    ),
+                    "低于80%伪标签微调触发线",
+                ],
+                [
+                    "事件 Precision / Recall / F1",
+                    (
+                        f"{_fmt(infrared_events.get('precision'), 3)} / "
+                        f"{_fmt(infrared_events.get('recall'), 3)} / "
+                        f"{_fmt(infrared_events.get('f1'), 3)}"
+                    ),
+                    "支持链路已验证；性能门槛未通过",
+                ],
+                [
+                    "动作 F1（bend / sit / lie / fall）",
+                    " / ".join(
+                        _fmt(
+                            infrared_per_class.get(label, {}).get("f1"),
+                            3,
+                        )
+                        for label in ("bend", "sit", "lie", "fall")
+                    ),
+                    "弯腰与主动躺卧是主要跨模态短板",
+                ],
+            ],
+            widths=[1.7, 2.2, 2.4],
+        )
+        _callout(
+            document,
+            "红外结论",
+            "UNN-6 真 NIR 已把“红外代码支持”升级为独立运行证据；但事件Recall和F1、"
+            "弯腰F1仍明显低于目标，不能写成红外性能达标。下一步优先补强遮挡跌倒和"
+            "主动躺卧困难负样本，并在更大规模热红外数据上复核。",
+            ORANGE,
+        )
 
     _title(document, "9. ONNX、INT8 与 RKNN 部署路径")
     _numbered(
         document,
         [
-            "导出固定 512 输入的 YOLOv8n-pose ONNX 与固定 32×60 输入的 TCN ONNX。",
+            "下载或导出 Rockchip 优化版 YOLOv8n-pose ONNX：三个 65 通道检测头和一个"
+            " 51 通道关键点张量；TCN 维持固定 32×60，启用红外运动分支时改为 32×68。",
             "使用相同样本检查 PyTorch 与 ONNX Runtime 输出最大绝对误差和分类一致性。",
-            "从训练集抽取可见光、灰度、低照、噪声、模糊和遮挡帧，形成 INT8 校准清单。",
-            "在匹配目标固件的 RKNN-Toolkit2 环境把姿态模型转换为 RK3588 RKNN。",
-            "TCN 仅约 17.9K 参数，默认在板端 CPU/ONNX Runtime 执行，避免占用额外 NPU 图调度。",
-            "在开发板测量端到端 P50/P95、NPU 内存峰值、温升和持续运行稳定性。",
+            "从训练集按 RGB、NIR、thermal 分层抽取预处理后的代表帧，形成 INT8 校准清单并"
+            "保存文件哈希。",
+            "固定使用 RKNN-Toolkit2/RKNPU2 2.3.2 转换，保存工具、固件、模型、校准集哈希"
+            "和完整转换日志。",
+            "板端后端完成 letterbox、RGB、INT8 推理、DFL、NMS、17点逆映射；输出与"
+            " PyTorch/ONNX 姿态后端一致。",
+            "当前正式 TCN 与多任务候选均不足 19K 参数，默认在板端 CPU/ONNX Runtime"
+            " 执行，避免额外 NPU 图调度。",
+            "在原生 1080P 输入上预热 50 帧、连续测量至少 1000 帧，记录各阶段 P50/P95、"
+            "NPU 查询内存、RSS、频率、温度和版本。",
         ],
     )
     _table(
@@ -1028,8 +1260,17 @@ def main() -> int:
         [
             ["PyTorch 训练权重", "由正式训练生成", "包含归一化与标签映射"],
             ["TCN ONNX", "支持导出与一致性检查", "电脑端 ONNX Runtime"],
-            ["姿态 ONNX", "支持 Ultralytics 固定尺寸导出", "需核验关键点输出布局"],
-            ["RKNN INT8", "已准备命令和校准清单格式", "无板条件下不声明性能"],
+            [
+                "姿态 ONNX",
+                "静态验证通过：3个DFL检测头 + 1个17点关键点张量",
+                "模型13,326,816字节；SHA256已记录",
+            ],
+            ["RKNN 解码", "已实现并以固定张量覆盖 DFL/NMS/逆映射", "仍需100帧跨后端一致性"],
+            [
+                "RKNN INT8",
+                "转换、哈希清单、模拟Runtime与静态验证已实现",
+                "deployment_code_ready / board_unverified",
+            ],
             ["板端≤100ms / NPU≤20MB", "待验证", "必须使用目标开发板实测"],
         ],
         widths=[1.65, 2.1, 2.55],
@@ -1048,17 +1289,17 @@ def main() -> int:
             [
                 "模型结构",
                 "端到端 3D CNN/视频 Transformer",
-                "冻结 nano 姿态模型 + 17.9K 级 TCN，特征可缓存且易量化",
+                "冻结 nano 姿态模型 + ≤19K 时序头，特征可缓存且易量化",
             ],
             [
                 "报警逻辑",
                 "概率阈值直接报警",
-                "多阶段风险状态机，联合倒地持续与恢复，报告事件级误报和延迟",
+                "事件头触发 + 0.4–0.8秒落地证据联合确认，报告事件级误报和延迟",
             ],
             [
                 "跨域适配",
                 "训练时混合增强后只报总体指标",
-                "视觉退化 + 关键点退化双层增强，按 variant 和外部数据分别统计",
+                "真实红外三策略预处理 + 关键点/运动分支联合增强，按模态独立统计",
             ],
             [
                 "部署证据",
@@ -1078,20 +1319,38 @@ def main() -> int:
     _title(document, "11. 评分项证据矩阵（30 + 35 + 20 + 15）")
     effect_status = _result_status(metrics)
     profile_status = "已验证" if profile else "未验证"
-    benchmark_status = "已验证" if benchmark else "未验证"
+    infrared_status = "已验证" if infrared_metrics else "代码就绪/证据待补"
+    rknn_status = "已验证" if rknn_benchmark else "未验证"
+    continuous_status = "已验证" if continuous_adl else "未验证"
     matrix = [
         ["基础性能30", "纯视觉、无深度/穿戴", "已验证", "输入与代码链路"],
-        ["基础性能30", "可见光 + 红外", "部分验证", "灰度/低照模拟；缺真实红外"],
+        [
+            "基础性能30",
+            "可见光 + 红外",
+            infrared_status,
+            "真实红外导入/预处理已实现；结果缺失时不得写已验证",
+        ],
         ["基础性能30", "参数 <20M、权重 <80MB", profile_status, "model_profile.json"],
-        ["基础性能30", "端侧≤100ms、NPU≤20MB", "未验证", "缺 RK3588 开发板"],
+        ["基础性能30", "端侧≤100ms、NPU≤20MB", rknn_status, "rknn_benchmark.json"],
         ["基础性能30", "跌倒与日常动作区分", effect_status, "六类指标与混淆矩阵"],
         ["技术方案35", "端到端流程完整", "已验证", "代码、配置、使用说明"],
-        ["技术方案35", "动作混淆专属优化", "已验证", "六类+TCN+状态机"],
-        ["技术方案35", "轻量化与端侧路径", "已验证", "参数/ONNX/RKNN说明"],
-        ["技术方案35", "复杂场景泛化", "部分验证", "模拟退化；缺真实红外"],
+        [
+            "技术方案35",
+            "动作混淆专属优化",
+            "代码已实现/候选拒绝",
+            "三头TCN+困难负样本+落地联合状态机",
+        ],
+        ["技术方案35", "轻量化与端侧路径", "部分验证", "解码/转换工具已验证；缺真机"],
+        ["技术方案35", "复杂场景泛化", infrared_status, "红外独立评测与困难负样本"],
         ["创新性20", "架构与时序逻辑创新", "已实现", "结构化姿态+小TCN+状态机"],
-        ["创新性20", "跨域与NPU优化", "部分实现", "增强已实现；板端待测"],
-        ["落地文档15", "本地实时报警", benchmark_status, "演示、日志、电脑实测"],
+        [
+            "创新性20",
+            "跨域与NPU优化",
+            "部分实现",
+            "UNN-6代码链、跨域清单、RKNN静态验证；板端待测",
+        ],
+        ["落地文档15", "本地实时报警", "已验证", "AlarmEvent、JSONL/蜂鸣器/HTTP、事件短片"],
+        ["落地文档15", "连续ADL≤1次误报/小时", continuous_status, "不少于1小时独立门禁"],
         ["落地文档15", "复现材料完整", "已验证", "命令、配置、测试、产物清单"],
     ]
     _table(
@@ -1110,9 +1369,11 @@ def main() -> int:
     _bullets(
         document,
         [
-            "本地实时：摄像头视频不上传，检测、报警、日志均可在边缘设备完成。",
-            "面向居家：状态机适合卧室、客厅等连续看护；可接本地蜂鸣器、弹窗或局域网消息。",
-            "隐私最小化：可只保存事件时间和短视频证据，日常画面按策略不落盘。",
+            "本地实时：摄像头视频不上传，检测、报警、日志均可在边缘设备完成；"
+            "适配器异常不会中断检测。",
+            "面向居家：状态机适合卧室、客厅等连续看护；已实现 JSONL、蜂鸣器和可选"
+            "局域网 HTTP 回调。",
+            "隐私最小化：默认只保存确认事件前5秒、后10秒短片；同一目标冷却期内只触发一次。",
             "故障可诊断：姿态覆盖率、跟踪结果、动作概率和状态切换均有日志。",
             "可维护：姿态、TCN、状态机彼此解耦，可单独升级或回退。",
         ],
@@ -1123,8 +1384,8 @@ def main() -> int:
         [
             "使用最终固件和 RKNN Runtime 版本重新转换模型。",
             "用 RGB 与真实红外各不少于一组连续视频验证关键点解码。",
-            "在 1080P 输入下测至少 500 帧，报告 P50/P95 而非单次最优值。",
-            "记录 NPU、CPU 与总内存峰值，确认 NPU 内存口径与赛题一致。",
+            "在原生 1080P 输入下预热50帧并连续测至少1000帧，报告各阶段 P50/P95。",
+            "使用 RKNN_QUERY_MEM_SIZE 记录权重、内部工作区、DMA/内部总分配，并同时记录 RSS。",
             "连续运行至少 2 小时，记录温升、掉帧、误报和恢复行为。",
         ],
     )
@@ -1132,8 +1393,8 @@ def main() -> int:
     _title(document, "13. 可复现步骤与交付物")
     _body(
         document,
-        "完整命令见 docs/guides/model-usage.md。建议严格按“数据清单 → 姿态缓存 → 序列构建 →"
-        "无增强基线 → 增强模型 → 评测 → ONNX → 电脑侧基准 → 图表与文档”的顺序执行。",
+        "完整命令见 docs/guides/model-usage.md。建议严格按“冻结基线 → 严格模态清单 → 姿态缓存 →"
+        "序列构建 → 候选训练/验证 → 一次正式测试 → ONNX/RKNN → 真机板测 → 合规矩阵”的顺序执行。",
     )
     _table(
         document,
@@ -1151,9 +1412,10 @@ def main() -> int:
     _subtitle(document, "13.1 自动化验收")
     _body(
         document,
-        "单元测试覆盖标签映射、时间段边界、视频/人物泄漏、窗口末端标签、增强稳定性、指标计算、"
-        "TCN 前向与检查点重载。正式交付前还要检查 PyTorch/ONNX 分类一致、实时管线可加载训练"
-        "权重、1080P 视频可输入，并核对所有图表均可追溯到正式 JSON。",
+        "当前48项自动化测试覆盖严格模态、许可元数据、标签映射、人物隔离、防泄漏、"
+        "源×类别均衡采样、多任务损失、旧检查点兼容、困难负样本、红外预处理、DFL、"
+        "三尺度解码、NMS、letterbox逆映射、无人/多人边界、告警去重和事件录像。最终门禁"
+        "还检查跨后端100帧一致性、原生1080P连续1000帧板测、真红外独立结果和连续ADL误报率。",
     )
     if reproducibility:
         comparisons = reproducibility.get("comparisons", [])
@@ -1176,8 +1438,10 @@ def main() -> int:
     _bullets(
         document,
         [
-            "OF-Syn 是合成数据，即使加入 Kaggle 外测也不能完全覆盖真实居家人群、衣着和家具遮挡。",
-            "灰度/低照不是热红外或近红外的完整成像分布，真实红外必须作为完全独立测试集补充。",
+            "当前冻结正式模型主要来自 OmniFall；GMDCSA24/URFD 在完成下载、清单与冻结协议前"
+            "不能宣称已获得跨域提升。",
+            "UNN-6 可验证 NIR 代码链和小规模跨模态效果，但不能替代更大规模热红外或真实"
+            "连续居家红外评测。",
             "主人体轨迹适用于单人看护；多人交互和严重交叉遮挡需要更强的身份关联策略。",
             "无 RK3588 开发板时只能完成转换准备，不能确认 NPU 内存与板端耗时硬指标。",
             "告警阈值需要结合真实部署场景的摄像头位置和误报成本再次校准。",
@@ -1189,6 +1453,12 @@ def main() -> int:
         document,
         [
             "OmniFall Dataset. https://huggingface.co/datasets/simplexsigil2/omnifall",
+            "GMDCSA24 v2.1. https://github.com/ekramalam/GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos",
+            "GMDCSA24 Zenodo Record. https://zenodo.org/records/13354453",
+            "UR Fall Detection Dataset. https://fenix.ur.edu.pl/~mkepski/ds/uf.html",
+            "UNN-6 RGB/IR Dataset. https://zhemingzuo.github.io/projects/UNN-6/index.html",
+            "TSF Thermal Fall Dataset and Access Instructions. https://github.com/ivineetm007/Fall-detection",
+            "eHomeSeniors Thermal Sensor Dataset Description. https://pmc.ncbi.nlm.nih.gov/articles/PMC6832422/",
             "Kaggle Fall Video Dataset. https://www.kaggle.com/datasets/payutch/fall-video-dataset",
             "Ultralytics YOLO Pose Documentation. https://docs.ultralytics.com/tasks/pose/",
             "Rockchip RKNN Model Zoo. https://github.com/airockchip/rknn_model_zoo",
@@ -1199,6 +1469,8 @@ def main() -> int:
     _title(document, "附录 A｜复现命令速查")
     commands = (
         "python -m unittest discover -s tests -v\n"
+        "python tools/prepare_thermal_dataset.py --input data/raw/tsf "
+        "--dataset tsf --output data/manifests/tsf_external_test.csv --external-test-only\n"
         "python tools/prepare_omnifall.py --config of-syn --with-video "
         "--require-video --output data/manifests/omnifall_of_syn.csv\n"
         "python tools/extract_pose.py --manifest data/manifests/omnifall_of_syn.csv "
@@ -1211,7 +1483,21 @@ def main() -> int:
         "python tools/evaluate.py --dataset data/features/omnifall_sequences.npz "
         "--checkpoint models/temporal/tcn.pt --output outputs/formal/metrics.json\n"
         "python tools/export_tcn_onnx.py --checkpoint models/temporal/tcn.pt "
-        "--output models/temporal/tcn.onnx --verify"
+        "--output models/temporal/tcn.onnx --verify\n"
+        "python tools/download_rockchip_pose_onnx.py --output models/pose/yolov8n-pose-rockchip.onnx\n"
+        "python tools/convert_rknn.py --onnx models/pose/yolov8n-pose-rockchip.onnx "
+        "--calibration-list data/calibration/rknn_calibration.txt "
+        "--output models/pose/yolov8n-pose-rk3588-int8.rknn --toolkit-version 2.3.2\n"
+        "python tools/benchmark_rknn.py --model models/pose/yolov8n-pose-rk3588-int8.rknn "
+        "--video data/board/native_1080p.mp4 --npu-memory-json outputs/formal/rknn_memory.json "
+        "--output outputs/formal/rknn_benchmark.json\n"
+        "python tools/compare_backend_predictions.py "
+        "--reference outputs/consistency/pytorch.jsonl "
+        "--onnx outputs/consistency/onnx.jsonl "
+        "--rknn outputs/consistency/rknn.jsonl "
+        "--output outputs/formal/backend_consistency.json\n"
+        "python tools/generate_compliance_matrix.py\n"
+        "python tools/check_competition_gate.py"
     )
     paragraph = document.add_paragraph()
     paragraph.style = document.styles["Normal"]
@@ -1234,6 +1520,13 @@ def main() -> int:
                 "formal_metrics_loaded": bool(metrics),
                 "benchmark_loaded": bool(benchmark),
                 "profile_loaded": bool(profile),
+                "compliance_loaded": bool(compliance),
+                "infrared_metrics_loaded": bool(infrared_metrics),
+                "rknn_benchmark_loaded": bool(rknn_benchmark),
+                "continuous_adl_loaded": bool(continuous_adl),
+                "gmdcsa_pose_summary_loaded": bool(gmdcsa_pose_summary),
+                "gmdcsa_test_metrics_loaded": bool(gmdcsa_test_metrics),
+                "cross_domain_screen_loaded": bool(cross_domain_screen),
             },
             ensure_ascii=False,
             indent=2,

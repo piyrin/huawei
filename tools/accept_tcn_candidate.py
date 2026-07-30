@@ -28,16 +28,21 @@ def build_parser() -> argparse.ArgumentParser:
         default="outputs/model_optimization_v2/acceptance_report.json",
     )
     parser.add_argument("--minimum-event-recall", type=float, default=0.804)
-    parser.add_argument("--minimum-event-f1", type=float, default=0.489)
+    parser.add_argument("--minimum-event-f1", type=float, default=0.55)
     parser.add_argument(
         "--maximum-false-alarm-ratio",
         type=float,
-        default=1.10,
+        default=0.50,
     )
     parser.add_argument(
         "--maximum-occlusion-f1-regression",
         type=float,
         default=0.02,
+    )
+    parser.add_argument(
+        "--maximum-mean-alarm-delay",
+        type=float,
+        default=1.0,
     )
     return parser
 
@@ -63,6 +68,7 @@ def _event_summary(payload: dict[str, Any]) -> dict[str, float]:
         "event_recall": float(event["recall"]),
         "event_f1": float(event["f1"]),
         "false_alarms_per_hour": float(event["false_alarms_per_hour"]),
+        "mean_alarm_delay_s": float(event.get("mean_alarm_delay_s", float("inf"))),
         "occlusion_event_f1": float(occlusion["f1"]),
         "kaggle_weak_event_recall": float(kaggle["recall"]),
         "kaggle_weak_event_f1": float(kaggle["f1"]),
@@ -79,6 +85,7 @@ def build_acceptance_report(
     minimum_event_f1: float,
     maximum_false_alarm_ratio: float,
     maximum_occlusion_f1_regression: float,
+    maximum_mean_alarm_delay: float = 1.0,
 ) -> dict[str, Any]:
     baseline_summary = _event_summary(baseline)
     candidate_summary = _event_summary(candidate)
@@ -93,6 +100,7 @@ def build_acceptance_report(
             baseline_summary["occlusion_event_f1"]
             - maximum_occlusion_f1_regression
         ),
+        "maximum_mean_alarm_delay_s": maximum_mean_alarm_delay,
     }
     gates = {
         "event_recall": (
@@ -109,6 +117,10 @@ def build_acceptance_report(
         "occlusion_event_f1": (
             candidate_summary["occlusion_event_f1"]
             >= limits["minimum_occlusion_event_f1"]
+        ),
+        "mean_alarm_delay": (
+            candidate_summary["mean_alarm_delay_s"]
+            <= limits["maximum_mean_alarm_delay_s"]
         ),
     }
     accepted = all(gates.values())
@@ -152,6 +164,7 @@ def main() -> int:
         maximum_occlusion_f1_regression=(
             args.maximum_occlusion_f1_regression
         ),
+        maximum_mean_alarm_delay=args.maximum_mean_alarm_delay,
     )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -422,6 +422,33 @@ def main() -> int:
             "docs/figures/formal",
         ),
     )
+    _run(
+        "Evidence-backed compliance matrix",
+        _python(
+            "tools/generate_compliance_matrix.py",
+            "--profile",
+            "outputs/formal/model_profile.json",
+            "--metrics",
+            "outputs/formal/metrics.json",
+            "--infrared-metrics",
+            "outputs/formal/infrared_metrics.json",
+            "--rknn-benchmark",
+            "outputs/formal/rknn_benchmark.json",
+            "--continuous-adl",
+            "outputs/formal/continuous_adl_metrics.json",
+            "--output",
+            "outputs/formal/compliance_status.json",
+        ),
+    )
+    _run(
+        "Final competition gate report",
+        _python(
+            "tools/check_competition_gate.py",
+            "--allow-incomplete",
+            "--output",
+            "outputs/formal/final_gate.json",
+        ),
+    )
     print("\nFormal pipeline completed successfully.", flush=True)
     return 0
 

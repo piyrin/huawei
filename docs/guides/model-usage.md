@@ -1,6 +1,6 @@
 # 模型使用说明
 
-本项目实现“YOLOv8n-pose 姿态提取 + 60 维姿态/运动特征 + 均值/峰值联合聚合的轻量 TCN + 多阶段报警状态机”的纯视觉跌倒检测。姿态网络冻结，只训练 TCN。默认实时配置见 `configs/competition.yaml`。
+本项目实现“模态预处理 + YOLOv8n-pose + 60维姿态特征（可选8维灰度运动分支）+ 均值/峰值轻量TCN + 多阶段状态机 + 本地告警短片”的纯视觉跌倒检测。姿态网络默认冻结，只训练 TCN。默认实时配置见 `configs/competition.yaml`。
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 
 ## 2. 数据准备
 
-OmniFall OF-Syn 是主训练集，Kaggle Fall Video Dataset 只作为外部测试集。清单字段固定为：
+新训练协议以 OmniFall 与 GMDCSA24 为主，URFD Camera 0 RGB 只作为新的外部测试集。清单字段固定为：
 
 `dataset, video_path, subject_id, camera_id, modality, start_time, end_time, raw_label, label, split`
 
@@ -27,6 +27,10 @@ python tools/download_datasets.py omnifall-of-syn `
 python tools/download_datasets.py kaggle-fall-video `
   --root data/raw/kaggle_fall_video
 
+python tools/download_datasets.py gmdcsa24 --root data/raw/gmdcsa24
+python tools/download_datasets.py urfd-rgb --root data/raw/urfd
+python tools/download_datasets.py unn6 --root data/raw/unn6
+
 python tools/prepare_omnifall.py `
   --config of-syn `
   --video-root data/raw/omnifall/videos `
@@ -36,11 +40,86 @@ python tools/prepare_omnifall.py `
 python tools/prepare_kaggle.py `
   --input-dir data/raw/kaggle_fall_video `
   --output data/manifests/kaggle_fall_video.csv
+
+python tools/prepare_gmdcsa24.py `
+  --root data/raw/gmdcsa24 `
+  --output data/manifests/gmdcsa24_v2_1.csv
+
+python tools/prepare_urfd.py `
+  --root data/raw/urfd `
+  --output data/manifests/urfd_rgb_test.csv
+
+python tools/prepare_unn6.py `
+  --root data/raw/unn6 `
+  --output data/manifests/unn6_test.csv
 ```
 
 数据清单必须按官方视频或人物划分，禁止把同一原始视频的窗口随机拆到不同集合。OmniFall
 OF-Syn 当前官方元数据的 `subject_id` 统一为 `-1`，本项目因此沿用其视频级随机划分并执行
 视频泄漏检测，不宣称已获得人物身份互斥证据。
+
+### 2.1 真实红外
+
+模态字段只接受 `rgb / nir / thermal`。UNN-6 可直接验证 36 个 RGB 与 36 个 NIR
+视频的同链路跨模态能力；原始数据不用于训练、不随项目提交：
+
+```powershell
+python tools/download_datasets.py unn6 --root data/raw/unn6
+python tools/prepare_unn6.py `
+  --root data/raw/unn6 `
+  --output data/manifests/unn6_test.csv
+python tools/extract_pose.py `
+  --manifest data/manifests/unn6_test.csv `
+  --output-dir data/pose_cache/unn6 `
+  --config configs/competition.yaml `
+  --minimum-coverage 0.0 `
+  --eval-variants "" `
+  --resume
+python tools/summarize_pose_cache.py `
+  --input-dir data/pose_cache/unn6 `
+  --output outputs/unn6/pose_cache_summary.json
+python tools/build_sequences.py `
+  --input-dir data/pose_cache/unn6 `
+  --output data/features/unn6_sequences.npz `
+  --summary outputs/unn6/dataset_summary.json `
+  --minimum-coverage 0.2 `
+  --augment-train-copies 0
+python tools/evaluate.py `
+  --dataset data/features/unn6_sequences.npz `
+  --checkpoint models/temporal/tcn.pt `
+  --split test `
+  --frozen-tuning-from outputs/formal/metrics.json `
+  --output outputs/unn6/metrics.json
+```
+
+`--frozen-tuning-from` 强制复用既有验证集阈值，避免用外部测试标签重新校准。当前
+UNN-6 NIR 姿态覆盖率均值 0.690，事件 Precision/Recall/F1=
+0.636/0.389/0.483；因此代码链证据为已验证，性能仍未通过目标门槛。
+
+TSF 是640×480热红外补强来源，需要按
+[作者仓库](https://github.com/ivineetm007/Fall-detection)说明邮件申请。取得数据后：
+
+```powershell
+python tools/prepare_thermal_dataset.py `
+  --root data/raw/tsf `
+  --dataset tsf `
+  --external-test-only `
+  --output data/manifests/tsf_thermal.csv
+
+python tools/extract_pose.py `
+  --manifest data/manifests/tsf_thermal.csv `
+  --data-root data/raw/tsf `
+  --output-dir data/pose_cache/tsf `
+  --config configs/competition.yaml `
+  --minimum-coverage 0.0 `
+  --eval-variants "" `
+  --resume
+```
+
+将 `video.modality` 设为 `thermal`，并只在红外验证集比较
+`percentile / clahe / inverted_clahe`。若姿态覆盖率低于80%，不得直接把模拟灰度结果
+当成红外成绩，应先复核伪关键点或补充人工标注。eHomeSeniors 的32×24热阵列只用于
+数据接口冒烟。
 
 ## 3. 姿态缓存与时序窗口
 
@@ -111,9 +190,39 @@ python tools/summarize_pose_cache.py `
 
 ## 4. 训练、评测和消融
 
-正式基线使用 AdamW、类别加权交叉熵、最多 80 轮、早停和三个随机种子。二次优化额外支持类别平衡 Focal Loss、跌倒类别权重倍率、F2 选择和结构化姿态增强；所有候选只在验证集排序，固定测试集和 Kaggle 外部弱标签域在选定候选后才使用。
+正式基线使用 AdamW、类别加权交叉熵、最多 80 轮、早停和三个随机种子。新的多任务模型共享 TCN 编码器，并分别输出六类动作、跌落事件和躺卧概率；损失固定为六类 CE 1.0、事件 Asymmetric Focal 1.5、躺卧 BCE 0.5。所有候选只在验证集排序，冻结测试集只允许在超参数和阈值锁定后运行一次。
 
 ```powershell
+# 候选选择产物在物理上只包含train/val，不携带任何test窗口。
+python tools/build_sequences.py `
+  --input-dir data/pose_cache/omnifall `
+  --input-dir data/pose_cache/gmdcsa24 `
+  --include-split train `
+  --include-split val `
+  --output data/features/cross_domain_dev_60.npz `
+  --summary outputs/multitask_optimization/dev_dataset_summary.json `
+  --augmentation-profile robust `
+  --augment-train-copies 1
+
+python tools/run_multitask_optimization.py `
+  --dataset-60 data/features/cross_domain_dev_60.npz `
+  --dataset-68 data/features/cross_domain_sequences_68.npz `
+  --output-dir outputs/multitask_optimization `
+  --hard-negative-checkpoint models/temporal/tcn.pt `
+  --device cuda:0 `
+  --stage all `
+  --top-k 2
+
+# 也可单独训练一个三头候选
+python tools/train_multitask_tcn.py `
+  --dataset data/features/cross_domain_dev_60.npz `
+  --output outputs/candidates/multitask/model.pt `
+  --history outputs/candidates/multitask/history.json `
+  --channels 64 `
+  --dropout 0.15 `
+  --seeds 42,52,62
+
+# 以下为可复现的旧单任务基线
 python tools/train_tcn.py `
   --dataset data/features/omnifall_sequences.npz `
   --output models/temporal/tcn.pt `
@@ -152,11 +261,56 @@ python tools/accept_tcn_candidate.py `
   --baseline-checkpoint models/temporal/tcn.pt `
   --candidate-checkpoint outputs/model_optimization_v2/search/final/focal_inverse_c64/model.pt `
   --output outputs/model_optimization_v2/acceptance_report.json
+
+# 困难负样本只从训练切分挖掘；基线检查点只负责打分，不读取验证或测试样本。
+python tools/train_tcn.py `
+  --dataset data/features/omnifall_sequences_robust.npz `
+  --output outputs/candidates/hard_negative/model.pt `
+  --history outputs/candidates/hard_negative/history.json `
+  --hard-negative-checkpoint models/temporal/tcn.pt `
+  --hard-negative-threshold 0.15 `
+  --hard-negative-copies 1 `
+  --hard-negative-max-samples 15000
 ```
 
 评测 JSON 包含六类混淆矩阵、逐类 Precision/Recall/F1、宏平均 F1、事件级 TP/FP/FN、每小时误报和报警延迟，并按数据集、模态和图像变体分层。均值+峰值聚合同时保留完整动作背景和短时运动峰值；旧检查点未记录 `pooling` 时仍按原来的均值聚合加载。
 
-正式验证集联合校准得到 `suspect=0.10、confirm=0.10、reset=0.05、confirm_frames=1、lying_seconds=0`，已写入 `configs/competition.yaml`。这里的一个确认窗口包含 32 帧、约 2.67 秒姿态序列，不是单帧触发；部署到新摄像头位置后仍应使用连续居家录像复校。二次优化候选虽然提高 Recall，但事件 F1、误报频率和遮挡 F1 未同时通过门槛，因此正式权重保持不变。
+本轮 GMDCSA24 v2.1 已实际完成：159 个视频、4 名受试者，140 个源视频达到
+70% 姿态覆盖门槛，覆盖率均值0.968；44个低覆盖源视频写入拒绝日志。
+OmniFall + GMDCSA 的开发产物只含 train/val，共174,864个窗口。训练器在启用
+“源×类别均衡采样”时改用普通六类 CE，避免再叠加逆频率类别权重；困难负样本只从
+训练切分按冻结旧模型分数提升采样概率。
+
+修正后的四个60维跨域候选仍未过门槛。按最差数据域排序的首选验证集
+Precision/Recall/F1=0.292/0.804/0.429，bend/sit/lie F1=
+0.242/0.787/0.689，因此没有执行正式多种子重训，也没有覆盖正式模型。
+68维候选在生成对应灰度运动特征缓存前保持未运行。
+
+候选与阈值冻结后，GMDCSA Subject 4 仅评测一次：
+
+```powershell
+python tools/build_sequences.py `
+  --input-dir data/pose_cache/gmdcsa24 `
+  --include-split test `
+  --output data/features/gmdcsa24_subject4_test_60.npz `
+  --summary outputs/gmdcsa24/subject4_test_dataset_summary.json `
+  --augment-train-copies 0
+
+python tools/evaluate.py `
+  --dataset data/features/gmdcsa24_subject4_test_60.npz `
+  --checkpoint models/temporal/tcn.pt `
+  --split test `
+  --frozen-tuning-from outputs/formal/metrics.json `
+  --output outputs/gmdcsa24/subject4_formal_metrics.json
+```
+
+一次性结果为事件 Precision/Recall/F1=0.857/0.500/0.632，动作 Macro-F1=0.351。
+约0.039小时短片出现1次误报，折算25.8次/小时；样本时长过短，不能冒充1小时
+连续居家或合成连续压力流证据。
+
+正式验证集联合校准得到 `suspect=0.10、confirm=0.10、reset=0.05、confirm_frames=1、lying_seconds=0`，已写入 `configs/competition.yaml`。这里的一个确认窗口包含 32 帧、约 2.67 秒姿态序列，不是单帧触发；部署到新摄像头位置后仍应使用连续居家录像复校。
+
+第三轮验证筛选的最优候选达到事件 F1=0.688、Recall=0.815、误报45.8次/小时；冻结候选后的唯一正式测试为 F1=0.565、Recall=0.696、误报65.8次/小时。它未通过 Recall≥0.804 和误报至少下降50%的联合门槛，故正式权重仍保持不变。`outputs/model_optimization_v3/formal_decision.json` 是本轮机器可读决策；该正式测试集不得再用于阈值或新模型选择。
 
 ## 5. 实时演示
 
@@ -165,10 +319,20 @@ python demo.py `
   --config configs/competition.yaml `
   --source path/to/input.mp4 `
   --output outputs/demo_result.mp4 `
-  --events outputs/demo_events.jsonl
+  --events outputs/demo_events.jsonl `
+  --alarm-events outputs/alarm_events.jsonl `
+  --event-dir outputs/event_clips `
+  --pre-seconds 5 `
+  --post-seconds 10 `
+  --cooldown-seconds 30 `
+  --alarm-sinks jsonl,sound
 ```
 
-输入视频可以是 1080P；姿态网络内部按配置缩放到 512 像素推理。`--display` 可打开本地实时窗口。
+输入视频可以是1080P；姿态网络内部按配置缩放。真实热红外增加
+`--modality thermal --infrared-strategy clahe`。`--display` 可打开本地实时窗口。
+确认事件会写独立 JSONL 并保存5秒事前、10秒事后短片。同一轨迹冷却期内只报警一次。
+可选 HTTP 回调使用 `--alarm-sinks jsonl,http --webhook-url http://...`；回调或蜂鸣器
+异常会被记录，不会中断检测。
 
 ## 6. ONNX 导出与一致性验证
 
@@ -210,19 +374,42 @@ python tools/benchmark_pipeline.py `
 
 `pose.half` 可用于测试 CUDA FP16，但应以目标设备 A/B 基准为准。本轮重新验证中，RTX 5060 Laptop GPU 的预解码 1080P 链路 P95 为 FP32 15.03 ms、FP16 19.48 ms，因此正式配置保持 FP32；这些数据不是 NPU 实测。
 
-## 7. RKNN 准备
+## 7. RKNN 准备与真机验收
 
-RKNN 转换应在与目标开发板匹配的 Ubuntu/RKNN-Toolkit2 环境执行：
+RKNN 后端只接受 Rockchip 优化版 YOLOv8n-pose 的三个检测头＋一个关键点张量，
+不会猜测普通 Ultralytics 单输出 ONNX。先下载官方优化模型：
+
+```powershell
+python tools/download_rockchip_pose_onnx.py `
+  --output deploy/rknn/yolov8n-pose-rockchip.onnx
+```
+
+当前已下载文件的 SHA256 为
+`308495ebe4416b40adf376485252a7b8ba7933a169368b31e74e0f977ded8663`，
+并验证包含三个检测头和一个关键点张量。若重新下载，转换清单应记录新的实际哈希。
+
+RKNN 转换应在与目标开发板匹配的 Ubuntu/RKNN-Toolkit2 2.3.2 环境执行：
+
+无 Toolkit 和真机时，先完成不虚构板测数字的静态验收：
+
+```powershell
+python tools/convert_rknn.py `
+  --onnx deploy/rknn/yolov8n-pose-rockchip.onnx `
+  --validate-only `
+  --manifest outputs/formal/rknn_static_validation.json
+```
 
 ```text
 python tools/convert_rknn.py \
-  --onnx models/pose/yolov8n-pose.onnx \
-  --output models/pose/yolov8n-pose-int8.rknn \
+  --onnx deploy/rknn/yolov8n-pose-rockchip.onnx \
+  --output deploy/rknn/yolov8n-pose-int8.rknn \
   --target rk3588 \
-  --calibration-list deploy/rknn/calibration.txt
+  --calibration-list deploy/rknn/calibration.txt \
+  --hybrid-quant
 ```
 
-校准清单应混合可见光、灰度、低照、噪声和遮挡样本。当前没有 RK3588 开发板，因此电脑端数据不能视为 NPU 实测；板端延迟不超过 100 ms 与 NPU 内存不超过 20 MB 必须在实机上复核。
+转换会拒绝输出数不为4的 ONNX，并生成包含工具版本、ONNX/校准/RKNN哈希的
+`.conversion.json`。校准清单应混合可见光、真实红外和困难退化样本。
 
 ```powershell
 python tools/prepare_rknn_calibration.py `
@@ -232,7 +419,93 @@ python tools/prepare_rknn_calibration.py `
   --max-images 256
 ```
 
-## 8. 主要产物
+板端使用真实1080P视频，50帧预热后测1000帧。`--npu-memory-json` 接受由目标板
+`RKNN_QUERY_MEM_SIZE` 导出的权重、内部工作区和DMA分配；缺该文件时内存门禁保持未知，
+不会用进程RSS替代：
+
+```text
+python tools/benchmark_rknn.py \
+  --model deploy/rknn/yolov8n-pose-int8.rknn \
+  --video data/board/native_1080p.mp4 \
+  --config configs/competition.yaml \
+  --warmup-frames 50 \
+  --measure-frames 1000 \
+  --npu-memory-json outputs/board/rknn_mem_size.json \
+  --output outputs/formal/rknn_benchmark.json
+```
+
+验收读取算法总耗时P95、RKNN文件大小和NPU总分配。Rockchip官方55.9 FPS只作为
+可行性参考，不写入本项目已验证成绩。
+
+同一批100帧分别导出三种后端快照；PyTorch/ONNX可在主机执行，RKNN快照在板端执行：
+
+```text
+python tools/export_backend_predictions.py --config configs/competition.yaml \
+  --input data/board/native_1080p.mp4 --backend ultralytics \
+  --model models/pose/yolov8n-pose.pt --device cpu --frames 100 \
+  --output outputs/consistency/pytorch.jsonl
+
+python tools/export_backend_predictions.py --config configs/competition.yaml \
+  --input data/board/native_1080p.mp4 --backend onnx \
+  --model models/pose/yolov8n-pose.onnx --device cpu --frames 100 \
+  --output outputs/consistency/onnx.jsonl
+
+python tools/export_backend_predictions.py --config configs/competition.yaml \
+  --input data/board/native_1080p.mp4 --backend rknn \
+  --model models/pose/yolov8n-pose-int8.rknn --device cpu --frames 100 \
+  --output outputs/consistency/rknn.jsonl
+
+python tools/compare_backend_predictions.py \
+  --reference outputs/consistency/pytorch.jsonl \
+  --onnx outputs/consistency/onnx.jsonl \
+  --rknn outputs/consistency/rknn.jsonl \
+  --output outputs/formal/backend_consistency.json
+```
+
+比较门槛为六类预测一致率≥95%、可见关键点中位误差≤画面对角线2%、姿态有效帧
+比例差异≤5个百分点。
+
+## 8. 红外指标与合规矩阵
+
+对独立 UNN-6 指标提取真实 NIR 子集（也可将参数替换为 TSF/thermal）：
+
+```powershell
+python tools/extract_infrared_metrics.py `
+  --metrics outputs/unn6/metrics.json `
+  --dataset unn6 `
+  --modality nir `
+  --pose-cache-summary outputs/unn6/pose_cache_summary.json `
+  --output outputs/formal/infrared_metrics.json
+
+python tools/generate_compliance_matrix.py
+
+# 当前缺外部证据时仍生成完整门禁报告
+python tools/check_competition_gate.py --allow-incomplete
+
+# 正式提交前使用严格模式：任何缺失或不达标项都会返回非零
+python tools/check_competition_gate.py
+```
+
+`compliance_status.json` 将代码成熟度与实测证据拆为 `code_status` 和
+`evidence_status`。只有真实
+`nir/thermal` 独立测试可把红外项升级为 `verified`；只有本项目RK3588报告可以升级
+时延和内存项。`final_gate.json` 同时检查模型规模、事件效果、ONNX/RKNN一致性、
+真红外、RK3588 P95/NPU内存、连续ADL和单元测试。
+
+连续无跌倒生活视频需累计不少于1小时：
+
+```powershell
+python tools/evaluate_continuous_adl.py `
+  --source data/adl/living_room_01.mp4 `
+  --source data/adl/bedroom_01.mp4 `
+  --config configs/competition.yaml `
+  --minimum-hours 1 `
+  --output outputs/formal/continuous_adl_metrics.json
+```
+
+目标为不超过1次确认告警/小时；时长不足时工具默认拒绝生成可通过的门禁。
+
+## 9. 主要产物
 
 ```text
 models/pose/yolov8n-pose.pt
@@ -242,6 +515,10 @@ models/temporal/tcn.onnx
 outputs/formal/training_summary.json
 outputs/formal/metrics.json
 outputs/formal/pipeline_benchmark.json
+outputs/formal/infrared_metrics.json
+outputs/formal/rknn_benchmark.json
+outputs/formal/compliance_status.json
+outputs/formal/continuous_adl_metrics.json
 outputs/model_optimization_v2/acceptance_report.json
 outputs/model_optimization_v2/model_profile.json
 outputs/model_optimization_v2/benchmark_fp32.json

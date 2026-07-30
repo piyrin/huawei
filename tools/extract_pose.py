@@ -16,16 +16,18 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from fall_detector.augmentation import FRAME_VARIANTS, augment_frame
-from fall_detector.config import load_config
+from fall_detector.config import load_config, modality_profile
 from fall_detector.dataset import (
     ManifestRecord,
     group_by_video,
     label_at_time,
+    normalize_modality,
     read_manifest,
     validate_manifest,
 )
 from fall_detector.factory import build_pose_backend
 from fall_detector.features import PoseFeatureExtractor
+from fall_detector.infrared import preprocess_infrared_frame
 from fall_detector.tracking import IoUTracker
 from fall_detector.video_io import VideoReader
 
@@ -49,6 +51,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-interpolation-gap", type=int, default=4)
     parser.add_argument("--minimum-coverage", type=float, default=0.70)
+    parser.add_argument(
+        "--motion-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Override features.motion_enabled so a real 68-feature cache can "
+            "be extracted from frames instead of padding a 60-feature cache."
+        ),
+    )
+    parser.add_argument(
+        "--motion-roi-size",
+        type=int,
+        help="Override features.motion_roi_size for the 68-feature branch.",
+    )
     parser.add_argument("--augment-train-copies", type=int, default=0)
     parser.add_argument(
         "--resume",
@@ -130,6 +146,8 @@ def _extract_variant(
     max_interpolation_gap: int,
     pose_batch_size: int,
     seed: int,
+    modality: str,
+    infrared_config: dict[str, object],
 ) -> dict[str, np.ndarray | float | int | str]:
     tracker.reset()
     extractor.reset()
@@ -154,16 +172,31 @@ def _extract_variant(
             frame_index = first_frame_index + offset
             tracked = tracker.update(detections, timestamp)
             for pose in tracked:
-                feature = extractor.extract(pose, transformed.shape)
+                feature = extractor.extract(pose, transformed)
                 track_features[pose.track_id][frame_index] = feature.vector
 
-    reader = VideoReader(str(video_path), sample_fps=sample_fps)
+    reader = VideoReader(
+        str(video_path),
+        sample_fps=sample_fps,
+        directory_fps=float(infrared_config.get("directory_fps", 25.0)),
+    )
     batch_frames: list[np.ndarray] = []
     batch_timestamps: list[float] = []
     batch_start_index = 0
     try:
         for frame_index, (_, timestamp, frame) in enumerate(reader):
-            transformed = augment_frame(frame, variant, rng)
+            prepared = preprocess_infrared_frame(
+                frame,
+                modality=modality,
+                strategy=str(infrared_config.get("strategy", "percentile")),
+                clahe_clip_limit=float(
+                    infrared_config.get("clahe_clip_limit", 2.0)
+                ),
+                clahe_grid_size=int(
+                    infrared_config.get("clahe_grid_size", 8)
+                ),
+            )
+            transformed = augment_frame(prepared, variant, rng)
             timestamps.append(float(timestamp))
             if not batch_frames:
                 batch_start_index = frame_index
@@ -216,6 +249,12 @@ def _extract_variant(
 def main() -> int:
     args = build_parser().parse_args()
     config = load_config(args.config)
+    if args.motion_enabled is not None:
+        config["features"]["motion_enabled"] = args.motion_enabled
+    if args.motion_roi_size is not None:
+        if args.motion_roi_size < 8:
+            raise ValueError("motion-roi-size must be at least 8")
+        config["features"]["motion_roi_size"] = args.motion_roi_size
     records = read_manifest(args.manifest)
     report = validate_manifest(records)
     grouped = list(group_by_video(records).items())
@@ -231,7 +270,7 @@ def main() -> int:
         if global_index % args.num_shards == args.shard_index
     ]
 
-    backend = build_pose_backend(config)
+    backends: dict[str, object] = {}
     tracker = IoUTracker(**config["tracking"])
     extractor = PoseFeatureExtractor(**config["features"])
     output_dir = Path(args.output_dir)
@@ -258,6 +297,7 @@ def main() -> int:
                 ((dataset_name, relative_path), segments),
             ) in enumerate(indexed_grouped):
                 first = segments[0]
+                modality = normalize_modality(first.modality)
                 if any(record.split != first.split for record in segments):
                     raise ValueError(f"Video spans multiple splits: {relative_path}")
                 video_path = data_root / relative_path
@@ -286,6 +326,20 @@ def main() -> int:
                         saved += 1
                         continue
                     try:
+                        backend = backends.get(modality)
+                        if backend is None:
+                            backend = build_pose_backend(config, modality)
+                            backends[modality] = backend
+                        infrared_config = modality_profile(
+                            config,
+                            "infrared",
+                            modality,
+                        )
+                        pose_config = modality_profile(
+                            config,
+                            "pose",
+                            modality,
+                        )
                         payload = _extract_variant(
                             backend=backend,
                             tracker=tracker,
@@ -297,6 +351,13 @@ def main() -> int:
                             max_interpolation_gap=args.max_interpolation_gap,
                             pose_batch_size=args.pose_batch_size,
                             seed=args.seed,
+                            modality=modality,
+                            infrared_config={
+                                **infrared_config,
+                                "directory_fps": config["video"].get(
+                                    "directory_fps", 25.0
+                                ),
+                            },
                         )
                     except RuntimeError as exc:
                         rejected_handle.write(
@@ -334,8 +395,19 @@ def main() -> int:
                         video_path=np.asarray(relative_path),
                         subject_id=np.asarray(first.subject_id),
                         camera_id=np.asarray(first.camera_id),
-                        modality=np.asarray(first.modality),
+                        modality=np.asarray(modality),
                         variant=np.asarray(variant),
+                        infrared_strategy=np.asarray(
+                            infrared_config["strategy"]
+                        ),
+                        pose_confidence=np.asarray(
+                            pose_config["confidence"],
+                            dtype=np.float32,
+                        ),
+                        pose_image_size=np.asarray(
+                            pose_config["image_size"],
+                            dtype=np.int64,
+                        ),
                     )
                     saved += 1
                 print(
@@ -346,7 +418,8 @@ def main() -> int:
                     flush=True,
                 )
         finally:
-            backend.close()
+            for backend in backends.values():
+                backend.close()
 
     print(f"Manifest report: {report}")
     print(f"Saved {saved} pose caches to {output_dir.resolve()}")

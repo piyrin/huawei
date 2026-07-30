@@ -7,6 +7,7 @@ import numpy as np
 
 from fall_detector.alarm.state_machine import FallStateMachine
 from fall_detector.features.pose_features import PoseFeatureExtractor
+from fall_detector.infrared import InfraredPreprocessor
 from fall_detector.pose.base import PoseBackend
 from fall_detector.schemas import FrameResult, PoseFeature
 from fall_detector.temporal.base import TemporalModel
@@ -22,6 +23,7 @@ class FallDetectionPipeline:
         temporal_model: TemporalModel,
         state_machine: FallStateMachine,
         window_size: int = 32,
+        frame_preprocessor: InfraredPreprocessor | None = None,
     ) -> None:
         if window_size < 2:
             raise ValueError("window_size must be at least 2")
@@ -31,6 +33,7 @@ class FallDetectionPipeline:
         self.temporal_model = temporal_model
         self.state_machine = state_machine
         self.window_size = int(window_size)
+        self.frame_preprocessor = frame_preprocessor
         self._buffers: dict[int, deque[PoseFeature]] = defaultdict(
             lambda: deque(maxlen=self.window_size)
         )
@@ -50,9 +53,19 @@ class FallDetectionPipeline:
         timestamp: float,
     ) -> FrameResult:
         total_started = perf_counter()
+        processed_frame = (
+            self.frame_preprocessor.process(frame)
+            if self.frame_preprocessor is not None
+            else frame
+        )
+        preprocessing_ms = (
+            self.frame_preprocessor.last_ms
+            if self.frame_preprocessor is not None
+            else 0.0
+        )
 
         inference_started = perf_counter()
-        detections = self.pose_backend.infer(frame)
+        detections = self.pose_backend.infer(processed_frame)
         inference_ms = (perf_counter() - inference_started) * 1000.0
 
         tracked_poses = self.tracker.update(detections, timestamp=timestamp)
@@ -65,7 +78,7 @@ class FallDetectionPipeline:
 
         decisions = []
         for pose in tracked_poses:
-            feature = self.feature_extractor.extract(pose, frame.shape)
+            feature = self.feature_extractor.extract(pose, processed_frame)
             sequence = self._buffers[pose.track_id]
             sequence.append(feature)
 
@@ -87,5 +100,14 @@ class FallDetectionPipeline:
             metadata={
                 "detections": len(detections),
                 "active_tracks": len(active_track_ids),
+                "preprocessing_ms": preprocessing_ms,
+                "modality": (
+                    self.frame_preprocessor.modality
+                    if self.frame_preprocessor is not None
+                    else "rgb"
+                ),
+                "pose_timings_ms": dict(
+                    getattr(self.pose_backend, "last_timings_ms", {})
+                ),
             },
         )
