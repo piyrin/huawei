@@ -22,6 +22,7 @@ env/
 Thumbs.db
 
 # Temporary files and logs
+.cache/
 *.log
 *.pid
 *.tmp
