@@ -16,6 +16,8 @@ env/
 # IDE and operating-system files
 .idea/
 .vscode/
+.claude/
+.workbuddy/
 .DS_Store
 Thumbs.db
 

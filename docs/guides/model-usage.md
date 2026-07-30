@@ -532,3 +532,49 @@ python tools/run_formal_pipeline.py
 ```
 
 `--max-videos` 只用于有限规模集成验证；正式提交必须省略该参数。
+
+## 9. 红外热成像外部测试
+
+使用 [Thermal Mannequin Fall Image Dataset](https://www.kaggle.com/datasets/ivannikolov/thermal-mannequin-fall-image-dataset)，22 段真实 Hikvision 热成像仪（384×288）拍摄的室外港口场景跌倒视频。该数据集不参与训练，仅作为独立的外部红外测试集，用于验证模型在真实热成像上的跨模态泛化能力。
+
+```powershell
+python tools/download_datasets.py thermal-mannequin `
+  --root data/raw/thermal_mannequin
+
+python tools/prepare_thermal.py `
+  --input-dir data/raw/thermal_mannequin `
+  --output data/manifests/thermal_mannequin.csv
+```
+
+姿态提取时只生成原始版本（不生成模拟退化变体），因为视频本身就是真实热成像：
+
+```powershell
+python tools/extract_pose.py `
+  --manifest data/manifests/thermal_mannequin.csv `
+  --output-dir data/pose_cache/thermal_mannequin `
+  --config configs/competition.yaml `
+  --eval-variants original `
+  --resume
+```
+
+构建序列并评测：
+
+```powershell
+python tools/build_sequences.py `
+  --input-dir data/pose_cache/thermal_mannequin `
+  --output data/features/thermal_mannequin_sequences.npz `
+  --window-size 32 --stride 8
+
+python tools/evaluate.py `
+  --dataset data/features/thermal_mannequin_sequences.npz `
+  --checkpoint models/temporal/tcn.pt `
+  --split test `
+  --output outputs/formal/thermal_metrics.json
+```
+
+评测结果的 `stratified.modality` 下会出现 `"thermal"` 分组，可以对比：
+- 红外 vs RGB 的关键点检出率
+- 红外 vs RGB 的事件级召回率、误报频率
+- 现有 TCN（未在热成像上训练）的跨模态泛化表现
+
+若后续需要在热成像上提升效果，可在训练 `build_sequences.py` 时把 `--input-dir data/pose_cache/thermal_mannequin` 和 OmniFall 姿态缓存一起输入，并在对应视频的训练窗口上启用增强。当前权重仅供评测，不建议在数据不充分时强行混入训练。
