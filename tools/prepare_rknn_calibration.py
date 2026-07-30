@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -15,6 +16,8 @@ if str(SRC_ROOT) not in sys.path:
 
 from fall_detector.augmentation import augment_frame
 from fall_detector.dataset import group_by_video, read_manifest
+from fall_detector.infrared import preprocess_infrared_frame
+from fall_detector.video_io import VideoReader
 
 
 VARIANTS = (
@@ -43,12 +46,21 @@ def build_parser() -> argparse.ArgumentParser:
         default="deploy/rknn/calibration.txt",
     )
     parser.add_argument("--max-images", type=int, default=256)
-    parser.add_argument("--image-size", type=int, default=512)
+    parser.add_argument("--image-size", type=int, default=640)
     parser.add_argument("--seed", type=int, default=42)
     return parser
 
 
 def _middle_frame(path: Path) -> np.ndarray | None:
+    if path.is_dir():
+        images = sorted(
+            item
+            for item in path.iterdir()
+            if item.suffix.lower() in VideoReader.IMAGE_SUFFIXES
+        )
+        if not images:
+            return None
+        return cv2.imread(str(images[len(images) // 2]), cv2.IMREAD_UNCHANGED)
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
         return None
@@ -80,12 +92,20 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     data_root = Path(args.data_root)
     saved: list[Path] = []
+    modality_counts: dict[str, int] = {}
     for index in range(args.max_images):
-        (_, relative_path), _ = grouped[index % len(grouped)]
+        (_, relative_path), segments = grouped[index % len(grouped)]
         video = data_root / relative_path
         frame = _middle_frame(video)
         if frame is None:
             continue
+        modality = segments[0].modality
+        frame = preprocess_infrared_frame(
+            frame,
+            modality=modality,
+            strategy="percentile",
+        )
+        modality_counts[modality] = modality_counts.get(modality, 0) + 1
         variant = VARIANTS[index % len(VARIANTS)]
         transformed = augment_frame(frame, variant, rng)
         height, width = transformed.shape[:2]
@@ -97,7 +117,7 @@ def main() -> int:
         )
         canvas = np.full(
             (args.image_size, args.image_size, 3),
-            114,
+            56,
             dtype=np.uint8,
         )
         top = (args.image_size - resized.shape[0]) // 2
@@ -117,6 +137,17 @@ def main() -> int:
     list_path.parent.mkdir(parents=True, exist_ok=True)
     list_path.write_text(
         "\n".join(str(path) for path in saved) + "\n",
+        encoding="utf-8",
+    )
+    summary = {
+        "images": len(saved),
+        "image_size": args.image_size,
+        "fill_value": 56,
+        "modality_counts": modality_counts,
+        "variants": list(VARIANTS),
+    }
+    list_path.with_suffix(".summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     print(f"Wrote {len(saved)} calibration images")

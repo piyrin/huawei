@@ -11,20 +11,46 @@ from fall_detector.schemas import FallDecision
 
 
 class VideoReader:
-    def __init__(self, source: str | int, sample_fps: float | None = None) -> None:
-        self.source = source
-        self.capture = cv2.VideoCapture(source)
-        if not self.capture.isOpened():
-            raise RuntimeError(f"Unable to open video source: {source}")
+    IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
-        detected_fps = float(self.capture.get(cv2.CAP_PROP_FPS))
-        self.source_fps = detected_fps if detected_fps > 0.0 else 25.0
+    def __init__(
+        self,
+        source: str | int,
+        sample_fps: float | None = None,
+        directory_fps: float = 25.0,
+    ) -> None:
+        self.source = source
+        source_path = Path(source) if isinstance(source, str) else None
+        self._image_paths: list[Path] | None = None
+        self.capture: cv2.VideoCapture | None = None
+        if source_path is not None and source_path.is_dir():
+            self._image_paths = sorted(
+                path
+                for path in source_path.iterdir()
+                if path.is_file() and path.suffix.lower() in self.IMAGE_SUFFIXES
+            )
+            if not self._image_paths:
+                raise RuntimeError(f"No image frames found in: {source}")
+            first = cv2.imread(str(self._image_paths[0]), cv2.IMREAD_UNCHANGED)
+            if first is None:
+                raise RuntimeError(f"Unable to read image frame: {self._image_paths[0]}")
+            self.source_fps = float(directory_fps)
+            self.width = int(first.shape[1])
+            self.height = int(first.shape[0])
+            detected_fps = self.source_fps
+        else:
+            self.capture = cv2.VideoCapture(source)
+            if not self.capture.isOpened():
+                raise RuntimeError(f"Unable to open video source: {source}")
+
+            detected_fps = float(self.capture.get(cv2.CAP_PROP_FPS))
+            self.source_fps = detected_fps if detected_fps > 0.0 else 25.0
+            self.width = int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+            self.height = int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         if sample_fps is None or sample_fps <= 0.0:
             self.output_fps = self.source_fps
         else:
             self.output_fps = min(float(sample_fps), self.source_fps)
-        self.width = int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-        self.height = int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     def __iter__(self) -> Iterator[tuple[int, float, np.ndarray]]:
         frame_index = 0
@@ -33,9 +59,26 @@ class VideoReader:
         sample_period = 1.0 / self.output_fps
 
         while True:
-            ok, frame = self.capture.read()
-            if not ok:
+            if self._image_paths is not None:
+                if frame_index >= len(self._image_paths):
+                    break
+                frame = cv2.imread(
+                    str(self._image_paths[frame_index]),
+                    cv2.IMREAD_UNCHANGED,
+                )
+                ok = frame is not None
+            else:
+                assert self.capture is not None
+                ok, frame = self.capture.read()
+            if not ok or frame is None:
+                if self._image_paths is not None:
+                    frame_index += 1
+                    continue
                 break
+            if frame.ndim == 2:
+                frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+            elif frame.ndim == 3 and frame.shape[2] == 4:
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
             timestamp = frame_index / self.source_fps
             frame_index += 1
             if timestamp + 1e-9 < next_sample_time:
@@ -45,7 +88,8 @@ class VideoReader:
             next_sample_time += sample_period
 
     def close(self) -> None:
-        self.capture.release()
+        if self.capture is not None:
+            self.capture.release()
 
 
 class VideoWriter:

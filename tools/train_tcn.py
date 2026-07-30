@@ -51,6 +51,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--class-weight-cap", type=float, default=4.0)
     parser.add_argument("--fall-weight-scale", type=float, default=1.0)
     parser.add_argument(
+        "--hard-negative-checkpoint",
+        help=(
+            "Optional frozen checkpoint used to mine high-fall-probability "
+            "non-fall windows from the training split only"
+        ),
+    )
+    parser.add_argument(
+        "--hard-negative-threshold",
+        type=float,
+        default=0.15,
+    )
+    parser.add_argument(
+        "--hard-negative-copies",
+        type=int,
+        default=0,
+        help="Additional copies of each selected hard-negative training window",
+    )
+    parser.add_argument(
+        "--hard-negative-max-samples",
+        type=int,
+        default=30000,
+    )
+    parser.add_argument(
         "--pooling",
         choices=("mean", "last", "mean_max"),
         default="mean_max",
@@ -169,6 +192,42 @@ def _resolve_device(name: str) -> torch.device:
     return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
 
+def _checkpoint_probabilities(
+    checkpoint_path: str | Path,
+    features: np.ndarray,
+    device: torch.device,
+) -> tuple[np.ndarray, list[str]]:
+    checkpoint = torch.load(
+        checkpoint_path,
+        map_location=device,
+        weights_only=True,
+    )
+    labels = list(checkpoint["labels"])
+    settings = checkpoint["model_config"]
+    model = LightweightTCN(
+        input_features=int(settings["input_features"]),
+        channels=int(settings["channels"]),
+        classes=len(labels),
+        dropout=float(settings["dropout"]),
+        pooling=str(settings.get("pooling", "mean")),
+    )
+    model.load_state_dict(checkpoint["state_dict"])
+    model.to(device).eval()
+    mean = np.asarray(checkpoint["feature_mean"], dtype=np.float32)
+    std = np.asarray(checkpoint["feature_std"], dtype=np.float32)
+    probabilities: list[np.ndarray] = []
+    with torch.inference_mode():
+        for start in range(0, len(features), 1024):
+            values = (
+                features[start : start + 1024] - mean
+            ) / np.maximum(std, 1e-6)
+            tensor = torch.from_numpy(values).to(device)
+            probabilities.append(
+                torch.softmax(model(tensor), dim=1).cpu().numpy()
+            )
+    return np.concatenate(probabilities), labels
+
+
 def _indices_for_split(splits: np.ndarray, name: str) -> np.ndarray:
     return np.flatnonzero(np.char.lower(splits.astype(str)) == name)
 
@@ -248,6 +307,12 @@ def main() -> int:
         raise ValueError("minimum-fall-precision must be in [0, 1]")
     if args.selection_beta <= 0.0:
         raise ValueError("selection-beta must be positive")
+    if not 0.0 <= args.hard_negative_threshold <= 1.0:
+        raise ValueError("hard-negative-threshold must be in [0, 1]")
+    if args.hard_negative_copies < 0:
+        raise ValueError("hard-negative-copies cannot be negative")
+    if args.hard_negative_max_samples < 1:
+        raise ValueError("hard-negative-max-samples must be positive")
     seeds = [int(item.strip()) for item in args.seeds.split(",") if item.strip()]
     if not seeds:
         raise ValueError("At least one seed is required")
@@ -301,6 +366,7 @@ def main() -> int:
     if np.any(validation_mask & (variants == args.validation_variant)):
         validation_mask &= variants == args.validation_variant
     train_indices = np.flatnonzero(train_mask)
+    base_train_indices = train_indices.copy()
     validation_indices = np.flatnonzero(validation_mask)
     if not len(train_indices):
         raise RuntimeError("Dataset contains no selected train samples")
@@ -317,8 +383,70 @@ def main() -> int:
             f"Training split is missing classes: {missing_train_labels}"
         )
 
-    feature_mean = features[train_indices].mean(axis=(0, 1))
-    feature_std = features[train_indices].std(axis=(0, 1))
+    hard_negative_indices = np.empty((0,), dtype=np.int64)
+    hard_negative_summary: dict[str, object] = {
+        "enabled": False,
+        "selected": 0,
+        "copies": 0,
+    }
+    if args.hard_negative_checkpoint and args.hard_negative_copies > 0:
+        mining_probabilities, mining_labels = _checkpoint_probabilities(
+            args.hard_negative_checkpoint,
+            features,
+            device,
+        )
+        if "fall" not in mining_labels:
+            raise ValueError(
+                "Hard-negative checkpoint does not contain the fall label"
+            )
+        mining_fall_index = mining_labels.index("fall")
+        candidates = np.flatnonzero(
+            train_mask
+            & (text_labels != "fall")
+            & (
+                mining_probabilities[:, mining_fall_index]
+                >= args.hard_negative_threshold
+            )
+        )
+        if len(candidates) > args.hard_negative_max_samples:
+            scores = mining_probabilities[candidates, mining_fall_index]
+            selected = np.argpartition(
+                scores,
+                -args.hard_negative_max_samples,
+            )[-args.hard_negative_max_samples :]
+            candidates = candidates[selected]
+        hard_negative_indices = candidates.astype(np.int64, copy=False)
+        hard_negative_summary = {
+            "enabled": True,
+            "checkpoint": str(
+                Path(args.hard_negative_checkpoint).resolve()
+            ),
+            "threshold": args.hard_negative_threshold,
+            "selected": int(len(hard_negative_indices)),
+            "copies": args.hard_negative_copies,
+            "label_counts": {
+                label: int(
+                    np.count_nonzero(
+                        text_labels[hard_negative_indices] == label
+                    )
+                )
+                for label in label_names
+                if label != "fall"
+            },
+        }
+        if len(hard_negative_indices):
+            train_indices = np.concatenate(
+                [
+                    train_indices,
+                    np.tile(
+                        hard_negative_indices,
+                        args.hard_negative_copies,
+                    ),
+                ]
+            )
+
+    feature_mean = features[base_train_indices].mean(axis=(0, 1))
+    feature_std = features[base_train_indices].std(axis=(0, 1))
     normalized = (features - feature_mean) / np.maximum(feature_std, 1e-6)
 
     counts = np.bincount(
@@ -493,11 +621,15 @@ def main() -> int:
                             "effective_beta": args.effective_beta,
                             "class_weight_cap": args.class_weight_cap,
                             "fall_weight_scale": args.fall_weight_scale,
+                            "hard_negative_mining": hard_negative_summary,
                             "original_only": args.original_only,
                         },
                         "data_summary": {
                             "dataset_version": dataset_version,
                             "train_samples": int(len(train_indices)),
+                            "base_train_samples": int(
+                                len(base_train_indices)
+                            ),
                             "validation_samples": int(len(validation_indices)),
                             "train_sources": int(
                                 len(set(sources[train_indices].tolist()))

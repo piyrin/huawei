@@ -19,6 +19,10 @@ class AugmentationTests(unittest.TestCase):
             "noise",
             "motion_blur",
             "occlusion",
+            "camera_shake",
+            "compression",
+            "downsample",
+            "partial_exit",
         ):
             output = augment_frame(
                 frame,

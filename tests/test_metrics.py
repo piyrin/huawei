@@ -10,6 +10,7 @@ from fall_detector.metrics import (
     binary_metrics,
     classification_report,
     event_metrics,
+    event_metrics_from_intervals,
 )
 from tools.accept_tcn_candidate import build_acceptance_report
 
@@ -100,6 +101,24 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(report["true_positive"], 1)
         self.assertEqual(report["false_positive"], 0)
         self.assertAlmostEqual(report["mean_alarm_delay_s"], 1.0)
+
+    def test_interval_protocol_uses_full_source_duration(self) -> None:
+        report = event_metrics_from_intervals(
+            ["a", "a", "b"],
+            np.asarray([2.0, 3.0, 2.0]),
+            np.asarray([False, True, True]),
+            event_sources=np.asarray(["a"]),
+            event_start_times=np.asarray([1.0]),
+            event_end_times=np.asarray([2.5]),
+            event_observable=np.asarray([True]),
+            source_ids=np.asarray(["a", "b"]),
+            source_durations=np.asarray([1800.0, 1800.0]),
+            max_gap=1.1,
+        )
+        self.assertEqual(report["true_positive"], 1)
+        self.assertEqual(report["false_positive"], 1)
+        self.assertAlmostEqual(report["evaluated_hours"], 1.0)
+        self.assertAlmostEqual(report["false_alarms_per_hour"], 1.0)
 
 
 if __name__ == "__main__":

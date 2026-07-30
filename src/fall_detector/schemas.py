@@ -15,6 +15,28 @@ class AlarmState(str, Enum):
     RECOVERED = "recovered"
 
 
+@dataclass(frozen=True, slots=True)
+class AlarmEvent:
+    event_id: str
+    track_id: int
+    started_at: float
+    confirmed_at: float
+    confidence: float
+    modality: str
+    clip_path: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "track_id": self.track_id,
+            "started_at": round(self.started_at, 3),
+            "confirmed_at": round(self.confirmed_at, 3),
+            "confidence": round(self.confidence, 4),
+            "modality": self.modality,
+            "clip_path": self.clip_path,
+        }
+
+
 @dataclass(slots=True)
 class PoseDetection:
     bbox: np.ndarray

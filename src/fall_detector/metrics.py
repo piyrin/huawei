@@ -187,3 +187,150 @@ def event_metrics(
         ),
         "sources": details,
     }
+
+
+def event_metrics_from_intervals(
+    sources: Iterable[str],
+    timestamps: np.ndarray,
+    predicted_flags: np.ndarray,
+    *,
+    event_sources: np.ndarray,
+    event_start_times: np.ndarray,
+    event_end_times: np.ndarray,
+    source_ids: np.ndarray,
+    source_durations: np.ndarray,
+    event_observable: np.ndarray | None = None,
+    max_gap: float = 1.0,
+    match_tolerance: float = 1.0,
+) -> dict[str, object]:
+    """Evaluate predictions against source-level annotation intervals.
+
+    Unlike :func:`event_metrics`, ground-truth events are independent from the
+    endpoint action label assigned to each temporal window. Source durations
+    also come from the decoded video timeline instead of the first and last
+    accepted model window.
+    """
+
+    source_values = np.asarray(list(sources), dtype=str)
+    time_values = np.asarray(timestamps, dtype=float)
+    prediction_values = np.asarray(predicted_flags, dtype=bool)
+    event_source_values = np.asarray(event_sources, dtype=str)
+    starts = np.asarray(event_start_times, dtype=float)
+    ends = np.asarray(event_end_times, dtype=float)
+    known_sources = np.asarray(source_ids, dtype=str)
+    durations = np.asarray(source_durations, dtype=float)
+    observable = (
+        np.ones((len(starts),), dtype=bool)
+        if event_observable is None
+        else np.asarray(event_observable, dtype=bool)
+    )
+    if not (
+        len(source_values) == len(time_values) == len(prediction_values)
+    ):
+        raise ValueError("Prediction sources, timestamps and flags must align")
+    if not (
+        len(event_source_values)
+        == len(starts)
+        == len(ends)
+        == len(observable)
+    ):
+        raise ValueError("Event interval metadata must align")
+    if len(known_sources) != len(durations):
+        raise ValueError("Source ids and durations must align")
+
+    selected_sources = set(source_values.tolist())
+    duration_by_source = {
+        source: max(0.0, float(duration))
+        for source, duration in zip(
+            known_sources,
+            durations,
+            strict=True,
+        )
+        if source in selected_sources
+    }
+    true_by_source: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for source, start, end, is_observable in zip(
+        event_source_values,
+        starts,
+        ends,
+        observable,
+        strict=True,
+    ):
+        if source in selected_sources and bool(is_observable):
+            true_by_source[source].append((float(start), float(end)))
+
+    grouped: dict[str, list[int]] = defaultdict(list)
+    for index, source in enumerate(source_values):
+        grouped[str(source)].append(index)
+    true_positive = 0
+    false_positive = 0
+    false_negative = 0
+    delays: list[float] = []
+    details: dict[str, object] = {}
+    for source in sorted(selected_sources):
+        indices = sorted(
+            grouped.get(source, []),
+            key=lambda item: float(time_values[item]),
+        )
+        times = np.asarray([time_values[index] for index in indices])
+        flags = np.asarray([prediction_values[index] for index in indices])
+        predicted_events = intervals_from_flags(
+            times,
+            flags,
+            max_gap=max_gap,
+        )
+        true_events = sorted(true_by_source.get(source, []))
+        matched_predictions: set[int] = set()
+        matched_truth: set[int] = set()
+        for truth_index, (truth_start, truth_end) in enumerate(true_events):
+            for prediction_index, (
+                prediction_start,
+                prediction_end,
+            ) in enumerate(predicted_events):
+                if prediction_index in matched_predictions:
+                    continue
+                if (
+                    prediction_end >= truth_start - match_tolerance
+                    and prediction_start <= truth_end + match_tolerance
+                ):
+                    matched_truth.add(truth_index)
+                    matched_predictions.add(prediction_index)
+                    delays.append(max(0.0, prediction_start - truth_start))
+                    break
+        source_true_positive = len(matched_truth)
+        source_false_positive = (
+            len(predicted_events) - len(matched_predictions)
+        )
+        source_false_negative = len(true_events) - len(matched_truth)
+        true_positive += source_true_positive
+        false_positive += source_false_positive
+        false_negative += source_false_negative
+        details[source] = {
+            "ground_truth_events": true_events,
+            "predicted_events": predicted_events,
+            "true_positive": source_true_positive,
+            "false_positive": source_false_positive,
+            "false_negative": source_false_negative,
+            "duration_s": duration_by_source.get(source, 0.0),
+        }
+
+    precision = true_positive / max(1, true_positive + false_positive)
+    recall = true_positive / max(1, true_positive + false_negative)
+    f1 = 2 * precision * recall / max(1e-12, precision + recall)
+    hours = sum(duration_by_source.values()) / 3600.0
+    return {
+        "protocol": "source_intervals_v2",
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "true_positive": true_positive,
+        "false_positive": false_positive,
+        "false_negative": false_negative,
+        "false_alarms_per_hour": false_positive / max(hours, 1e-12),
+        "evaluated_hours": hours,
+        "mean_alarm_delay_s": float(np.mean(delays)) if delays else None,
+        "p95_alarm_delay_s": (
+            float(np.percentile(delays, 95)) if delays else None
+        ),
+        "sources": details,
+    }

@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+
 import _bootstrap  # noqa: F401
 
 from fall_detector.dataset import (
     ManifestRecord,
     iter_window_bounds,
     label_at_time,
+    map_gmdcsa24_label,
     map_omnifall_label,
+    map_urfd_posture,
+    normalize_modality,
     validate_manifest,
 )
+from tools.build_sequences import causal_window_bounds, protocol_targets
 
 
 class DatasetTests(unittest.TestCase):
@@ -31,6 +37,32 @@ class DatasetTests(unittest.TestCase):
         )
         self.assertEqual(map_omnifall_label("other", "adl/HopS1"), "normal")
 
+    def test_external_dataset_mappings_are_strict(self) -> None:
+        self.assertEqual(map_gmdcsa24_label("Falling (SW)"), "fall")
+        self.assertEqual(map_gmdcsa24_label("Fall (FW)"), "fall")
+        self.assertEqual(map_gmdcsa24_label("Drinking"), "normal")
+        self.assertEqual(map_gmdcsa24_label("Exercising"), "normal")
+        self.assertEqual(map_gmdcsa24_label("Sleeping"), "lie")
+        self.assertEqual(map_gmdcsa24_label("Sitting"), "sit")
+        self.assertEqual(map_gmdcsa24_label("Reading"), "normal")
+        with self.assertRaisesRegex(ValueError, "Unsupported GMDCSA24"):
+            map_gmdcsa24_label("teleporting")
+
+        self.assertEqual(
+            map_urfd_posture(0, is_fall_sequence=True),
+            "fall",
+        )
+        self.assertEqual(
+            map_urfd_posture(1, is_fall_sequence=True),
+            "fallen",
+        )
+        self.assertEqual(
+            map_urfd_posture(1, is_fall_sequence=False),
+            "lie",
+        )
+        with self.assertRaisesRegex(ValueError, "Unsupported URFD"):
+            map_urfd_posture(2, is_fall_sequence=True)
+
     def test_video_leakage_is_rejected(self) -> None:
         rows = [
             ManifestRecord.from_row(
@@ -46,6 +78,13 @@ class DatasetTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "leakage"):
             validate_manifest(rows)
+
+    def test_modality_is_strict_and_normalized(self) -> None:
+        self.assertEqual(normalize_modality("visible-light"), "rgb")
+        self.assertEqual(normalize_modality("near infrared"), "nir")
+        self.assertEqual(normalize_modality("LWIR"), "thermal")
+        with self.assertRaisesRegex(ValueError, "Unsupported modality"):
+            normalize_modality("depth")
 
     def test_subject_leakage_can_be_enforced(self) -> None:
         rows = [
@@ -93,6 +132,28 @@ class DatasetTests(unittest.TestCase):
         bounds = list(iter_window_bounds(len(labels), 32, 8))
         self.assertEqual(bounds, [(0, 32), (8, 40)])
         self.assertEqual([labels[stop - 1] for _, stop in bounds], ["fall", "fallen"])
+
+    def test_v2_event_target_covers_transition_before_endpoint(self) -> None:
+        labels = np.asarray(
+            ["fall"] * 12 + ["normal"] * 8 + ["lie"] * 20
+        )
+        event, landing = protocol_targets(labels, 0, 32)
+        self.assertTrue(event)
+        self.assertTrue(landing)
+        event, landing = protocol_targets(labels, 8, 40)
+        self.assertTrue(event)
+        self.assertTrue(landing)
+
+    def test_v2_static_landing_is_not_post_fall(self) -> None:
+        labels = np.asarray(["fallen"] * 40)
+        event, landing = protocol_targets(labels, 0, 32)
+        self.assertFalse(event)
+        self.assertFalse(landing)
+
+    def test_v2_warmup_windows_cover_early_events(self) -> None:
+        bounds = causal_window_bounds(61, 32, 8, 8)
+        self.assertEqual(bounds[:3], [(0, 8), (0, 16), (0, 24)])
+        self.assertEqual(bounds[3], (0, 32))
 
 
 if __name__ == "__main__":

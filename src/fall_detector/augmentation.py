@@ -11,6 +11,10 @@ FRAME_VARIANTS = (
     "noise",
     "motion_blur",
     "occlusion",
+    "camera_shake",
+    "compression",
+    "downsample",
+    "partial_exit",
 )
 
 
@@ -59,6 +63,68 @@ def augment_frame(
         y1 = int(rng.uniform(0.25, 0.70) * max(1, height - box_height))
         output[y1 : y1 + box_height, x1 : x1 + box_width] = 0
         return output
+    if variant == "camera_shake":
+        height, width = frame.shape[:2]
+        angle = float(rng.uniform(-7.0, 7.0))
+        tx = float(rng.uniform(-0.05, 0.05) * width)
+        ty = float(rng.uniform(-0.05, 0.05) * height)
+        matrix = cv2.getRotationMatrix2D(
+            (width * 0.5, height * 0.5),
+            angle,
+            1.0,
+        )
+        matrix[:, 2] += (tx, ty)
+        return cv2.warpAffine(
+            frame,
+            matrix,
+            (width, height),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+    if variant == "compression":
+        quality = int(rng.integers(28, 61))
+        success, encoded = cv2.imencode(
+            ".jpg",
+            frame,
+            [cv2.IMWRITE_JPEG_QUALITY, quality],
+        )
+        if not success:
+            return frame.copy()
+        decoded = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        return decoded if decoded is not None else frame.copy()
+    if variant == "downsample":
+        height, width = frame.shape[:2]
+        scale = float(rng.uniform(0.28, 0.55))
+        reduced = cv2.resize(
+            frame,
+            (
+                max(16, int(width * scale)),
+                max(16, int(height * scale)),
+            ),
+            interpolation=cv2.INTER_AREA,
+        )
+        return cv2.resize(
+            reduced,
+            (width, height),
+            interpolation=cv2.INTER_LINEAR,
+        )
+    if variant == "partial_exit":
+        height, width = frame.shape[:2]
+        shift = int(rng.uniform(0.18, 0.38) * width)
+        if bool(rng.integers(0, 2)):
+            shift = -shift
+        matrix = np.asarray(
+            [[1.0, 0.0, float(shift)], [0.0, 1.0, 0.0]],
+            dtype=np.float32,
+        )
+        return cv2.warpAffine(
+            frame,
+            matrix,
+            (width, height),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
+        )
     raise ValueError(f"Unsupported frame augmentation: {variant}")
 
 
@@ -199,4 +265,16 @@ def augment_pose_window(
     )
     output[:, 51:57] += extras_noise.astype(np.float32)
     output[:, 57:60] = np.clip(output[:, 57:60], 0.0, 1.0)
+    if output.shape[1] > 60:
+        motion = output[:, 60:]
+        if profile == "robust" and float(rng.random()) < 0.35:
+            # Modality/branch dropout prevents the classifier from relying on
+            # thermal appearance or pose evidence exclusively.
+            if bool(rng.integers(0, 2)):
+                motion[:] = 0.0
+            else:
+                keypoints[:] = 0.0
+                output[:, :51] = keypoints.reshape(len(output), 51)
+        motion += rng.normal(0.0, 0.015, size=motion.shape).astype(np.float32)
+        output[:, 60:] = motion
     return output

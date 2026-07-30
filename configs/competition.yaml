@@ -6,11 +6,30 @@ pose:
   model: models/pose/yolov8n-pose.pt
   image_size: 512
   confidence: 0.25
+  profiles:
+    rgb: {}
+    nir:
+      confidence: 0.20
+    thermal:
+      confidence: 0.20
 
 video:
   sample_fps: 12
-  modality: auto
-  ir_colormap: inferno
+  modality: rgb
+  directory_fps: 25.0
+
+infrared:
+  # For rgb this is a no-op. For nir/thermal choose on validation data only.
+  strategy: percentile
+  clahe_clip_limit: 2.0
+  clahe_grid_size: 8
+  profiles:
+    rgb: {}
+    nir:
+      # Best consumed-UNN6 grouped-CV preprocessing; coverage still < 0.80.
+      strategy: inverted_clahe
+    thermal:
+      strategy: clahe
 
 tracking:
   iou_threshold: 0.30
@@ -20,6 +39,9 @@ features:
   keypoint_confidence: 0.25
   lying_aspect_ratio: 1.15
   lying_torso_angle: 60.0
+  # Requires a TCN checkpoint trained with 68 input features.
+  motion_enabled: false
+  motion_roi_size: 32
 
 temporal:
   type: tcn
@@ -36,5 +58,25 @@ alarm:
   confirm_frames: 1
   reset_frames: 3
   lying_seconds: 0.00
+  lying_probability_threshold: 0.50
+  landing_probability_threshold: 0.50
+  confirmation_timeout: 1.50
+  adl_veto_threshold: 0.75
+  high_confidence_threshold: 0.92
+  rule_rescue_threshold: 0.78
+  dynamic_rescue_threshold: 0.72
+  rule_rescue_frames: 2
+  low_reliability_threshold: 0.45
+  low_reliability_confirm_frames: 2
   recovery_frames: 3
   recovery_seconds: 1.00
+  # Replace these defaults with validation-only calibrator output before
+  # freezing a candidate. Model weights remain shared across modalities.
+  profiles:
+    rgb: {}
+    nir:
+      rule_rescue_threshold: 0.75
+      low_reliability_threshold: 0.55
+      low_reliability_confirm_frames: 2
+    thermal:
+      low_reliability_threshold: 0.55

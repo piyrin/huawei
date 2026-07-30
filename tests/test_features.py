@@ -66,6 +66,69 @@ class PoseFeatureExtractorTests(unittest.TestCase):
         self.assertTrue(feature.is_lying)
         self.assertGreater(feature.metrics["torso_angle"], 60.0)
 
+    def test_optional_motion_branch_extends_feature_vector(self) -> None:
+        extractor = PoseFeatureExtractor(motion_enabled=True, motion_roi_size=16)
+        frame = np.zeros((200, 200, 3), dtype=np.uint8)
+        frame[10:190, 20:80] = 200
+        pose = TrackedPose(
+            track_id=3,
+            bbox=np.asarray([20, 10, 80, 190], dtype=np.float32),
+            keypoints=upright_keypoints(),
+            score=0.9,
+            timestamp=0.0,
+        )
+        first = extractor.extract(pose, frame)
+        pose.timestamp = 0.1
+        shifted = np.roll(frame, 5, axis=0)
+        second = extractor.extract(pose, shifted)
+        self.assertEqual(first.vector.shape, (68,))
+        self.assertEqual(extractor.feature_size, 68)
+        self.assertGreaterEqual(second.metrics["motion_energy"], 0.0)
+
+    def test_motion_branch_is_robust_to_absolute_brightness_shift(self) -> None:
+        rng = np.random.default_rng(7)
+        first_frame = np.zeros((200, 200, 3), dtype=np.uint8)
+        texture = rng.integers(
+            30,
+            170,
+            size=(180, 60, 1),
+            dtype=np.uint8,
+        )
+        first_frame[10:190, 20:80] = texture
+        second_frame = np.roll(first_frame, 4, axis=0)
+        bright_first = np.clip(
+            first_frame.astype(np.int16) + 40,
+            0,
+            255,
+        ).astype(np.uint8)
+        bright_second = np.clip(
+            second_frame.astype(np.int16) + 40,
+            0,
+            255,
+        ).astype(np.uint8)
+
+        def motion_vector(frames: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+            extractor = PoseFeatureExtractor(
+                motion_enabled=True,
+                motion_roi_size=16,
+            )
+            pose = TrackedPose(
+                track_id=4,
+                bbox=np.asarray([20, 10, 80, 190], dtype=np.float32),
+                keypoints=upright_keypoints(),
+                score=0.9,
+                timestamp=0.0,
+            )
+            extractor.extract(pose, frames[0])
+            pose.timestamp = 0.1
+            return extractor.extract(pose, frames[1]).vector[-8:]
+
+        np.testing.assert_allclose(
+            motion_vector((first_frame, second_frame)),
+            motion_vector((bright_first, bright_second)),
+            atol=0.03,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
