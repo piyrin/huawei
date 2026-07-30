@@ -1,2 +1,35 @@
-# MVP 配置占位文件，具体参数将在实现阶段补充。
+runtime:
+  backend: ultralytics
+  device: cpu
 
+pose:
+  model: models/pose/yolov8n-pose.pt
+  image_size: 512
+  confidence: 0.35
+
+video:
+  sample_fps: 12
+
+tracking:
+  iou_threshold: 0.30
+  max_missing_frames: 8
+
+features:
+  keypoint_confidence: 0.25
+  lying_aspect_ratio: 1.15
+  lying_torso_angle: 60.0
+
+temporal:
+  type: rule
+  window_size: 32
+  minimum_frames: 8
+
+alarm:
+  suspect_threshold: 0.50
+  confirm_threshold: 0.68
+  reset_threshold: 0.30
+  confirm_frames: 3
+  reset_frames: 5
+  lying_seconds: 0.80
+  recovery_frames: 6
+  recovery_seconds: 1.00

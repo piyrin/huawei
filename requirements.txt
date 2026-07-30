@@ -1,2 +1,19 @@
-# 依赖将在具体实现阶段确定。
+numpy>=1.26,<3
+opencv-python>=4.8
+PyYAML>=6.0
+torch>=2.2
+ultralytics>=8.3
 
+# Training, dataset and model validation dependencies:
+datasets==3.6.0
+huggingface-hub>=0.24,<1.0
+pip-system-certs>=5.3
+kagglehub>=1.0
+matplotlib>=3.8
+onnx>=1.16
+onnxruntime>=1.17
+onnxscript>=0.7
+python-docx>=1.2
+
+# Optional deployment dependencies:
+# rknn-toolkit-lite2 must match the target Rockchip SDK.

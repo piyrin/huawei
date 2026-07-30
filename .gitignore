@@ -1,30 +1,57 @@
-# Python cache and virtual environments
+# Python bytecode, test and analysis caches
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Local virtual environments
 .venv/
 venv/
+env/
 
 # IDE and operating-system files
 .idea/
 .vscode/
+.claude/
+.workbuddy/
 .DS_Store
 Thumbs.db
 
-# Local data, models, caches and generated outputs
+# Temporary files and logs
+*.log
+*.pid
+*.tmp
+*.part
+*.inspect.ndjson
+~$*
+
+# Large datasets, machine-specific manifests and generated feature caches
 data/raw/*
+data/manifests/*.csv
+data/manifests/*.json
+data/manifests/*.jsonl
 data/pose_cache/*
 data/features/*
+
+# Model artifacts and deployment outputs
 models/pose/*
 models/temporal/*
-outputs/*
 deploy/rknn/*
 
-# Keep directory placeholders
-!data/raw/.gitkeep
-!data/pose_cache/.gitkeep
-!data/features/.gitkeep
-!models/pose/.gitkeep
-!models/temporal/.gitkeep
-!outputs/.gitkeep
-!deploy/rknn/.gitkeep
+# Generated experiment and QA outputs
+outputs/*
+docs/figures/smoke_qa/
 
+# Keep the empty runtime directory structure in clean clones
+!models/pose/.gitkeep
+!models/pose/yolov8n-pose.pt
+!models/pose/yolov8n-pose.onnx
+!models/temporal/.gitkeep
+!models/temporal/tcn.pt
+!models/temporal/tcn.onnx
+!deploy/rknn/.gitkeep
+!outputs/.gitkeep
