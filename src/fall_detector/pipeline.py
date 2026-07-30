@@ -7,6 +7,7 @@ import numpy as np
 
 from fall_detector.alarm.state_machine import FallStateMachine
 from fall_detector.features.pose_features import PoseFeatureExtractor
+from fall_detector.ir_preprocess import InfraredPreprocessor
 from fall_detector.pose.base import PoseBackend
 from fall_detector.schemas import FrameResult, PoseFeature
 from fall_detector.temporal.base import TemporalModel
@@ -22,6 +23,7 @@ class FallDetectionPipeline:
         temporal_model: TemporalModel,
         state_machine: FallStateMachine,
         window_size: int = 32,
+        preprocessor: InfraredPreprocessor | None = None,
     ) -> None:
         if window_size < 2:
             raise ValueError("window_size must be at least 2")
@@ -31,6 +33,7 @@ class FallDetectionPipeline:
         self.temporal_model = temporal_model
         self.state_machine = state_machine
         self.window_size = int(window_size)
+        self.preprocessor = preprocessor
         self._buffers: dict[int, deque[PoseFeature]] = defaultdict(
             lambda: deque(maxlen=self.window_size)
         )
@@ -51,8 +54,15 @@ class FallDetectionPipeline:
     ) -> FrameResult:
         total_started = perf_counter()
 
+        # Infrared / thermal preprocessing (training-free adaptation).
+        inference_frame = frame
+        ir_modality = "rgb"
+        if self.preprocessor is not None:
+            inference_frame = self.preprocessor.process(frame)
+            ir_modality = self.preprocessor.last_modality
+
         inference_started = perf_counter()
-        detections = self.pose_backend.infer(frame)
+        detections = self.pose_backend.infer(inference_frame)
         inference_ms = (perf_counter() - inference_started) * 1000.0
 
         tracked_poses = self.tracker.update(detections, timestamp=timestamp)
@@ -87,5 +97,6 @@ class FallDetectionPipeline:
             metadata={
                 "detections": len(detections),
                 "active_tracks": len(active_track_ids),
+                "ir_modality": ir_modality,
             },
         )

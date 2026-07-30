@@ -9,6 +9,8 @@ pose:
 
 video:
   sample_fps: 12
+  modality: auto
+  ir_colormap: inferno
 
 tracking:
   iou_threshold: 0.30

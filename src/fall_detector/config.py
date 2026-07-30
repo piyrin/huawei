@@ -15,7 +15,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "confidence": 0.35,
         "half": False,
     },
-    "video": {"sample_fps": 12},
+    "video": {"sample_fps": 12, "modality": "auto", "ir_colormap": "inferno"},
     "tracking": {"iou_threshold": 0.30, "max_missing_frames": 8},
     "features": {
         "keypoint_confidence": 0.25,
